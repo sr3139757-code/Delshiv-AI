@@ -83,6 +83,12 @@ contextBridge.exposeInMainWorld("delshivHost", {
     ipcRenderer.on("delshiv:error-log", handler);
     return () => ipcRenderer.removeListener("delshiv:error-log", handler);
   },
+  onToolStream: (callback) => {
+    if (typeof callback !== "function") return () => {};
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("delshiv:tool-stream", handler);
+    return () => ipcRenderer.removeListener("delshiv:tool-stream", handler);
+  },
   behaviorRecord: (opts = {}) => ipcRenderer.invoke("delshiv:behavior-record", opts),
   behaviorSummary: () => ipcRenderer.invoke("delshiv:behavior-summary"),
   behaviorReset: () => ipcRenderer.invoke("delshiv:behavior-reset"),

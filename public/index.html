@@ -5129,7 +5129,9 @@
 
     function refreshTurnStatusCardDom(entry, pendingStep = null) {
       const { el, steps, totalMs } = entry;
-      const allSteps = pendingStep ? [...steps, pendingStep] : steps;
+      const allSteps = pendingStep
+        ? [...steps, { ...pendingStep, output: entry.liveOutput || pendingStep.output }]
+        : steps;
       const latest = allSteps[allSteps.length - 1] || { module: "agent_task", ok: true };
       const isRunning = Boolean(pendingStep);
       const anyFailed = !isRunning && steps.length > 0 && !steps[steps.length - 1].ok;
@@ -5207,10 +5209,22 @@
       }
     }
 
+    // Appends one real output chunk from a running command to the live card (no fake text).
+    const LIVE_OUTPUT_LIMIT = 20000;
+    function appendLiveToolOutput(chunk) {
+      const entry = activeTurnStatusCard;
+      if (!entry || !entry.el || !entry.el.isConnected || !entry.startedAt) return;
+      const next = (entry.liveOutput || "") + String(chunk || "");
+      entry.liveOutput = next.length > LIVE_OUTPUT_LIMIT ? next.slice(-LIVE_OUTPUT_LIMIT) : next;
+      const pendingMod = entry.el.querySelector(".mod-badge")?.textContent || "agent_task";
+      refreshTurnStatusCardDom(entry, { module: pendingMod, input: {}, output: "", ok: true, pending: true });
+    }
+
     function beginToolStatusStep(intent) {
       const mod = String(intent?.tool || "agent_task");
       const entry = ensureTurnStatusCard(mod);
       entry.startedAt = performance.now();
+      entry.liveOutput = "";
       if (entry.liveTimer) clearInterval(entry.liveTimer);
       // Live ticker: keeps the duration and the running step's clock moving while the tool works.
       entry.liveTimer = setInterval(() => {
@@ -8135,6 +8149,11 @@
           if (typeof window.delshivHost.onErrorLog === "function") {
             window.delshivHost.onErrorLog((entry) => {
               if (entry) this.ingestEntry(entry);
+            });
+          }
+          if (typeof window.delshivHost.onToolStream === "function") {
+            window.delshivHost.onToolStream((payload) => {
+              if (payload && typeof payload.chunk === "string") appendLiveToolOutput(payload.chunk);
             });
           }
         }

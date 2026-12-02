@@ -695,6 +695,72 @@ async function getAppCountry() {
 // ─────────────────────────────────────────────────────────────
 //  1. POWERSHELL / TERMINAL COMMAND EXECUTION (runCommand)
 // ─────────────────────────────────────────────────────────────
+/**
+ * Pushes one live output chunk of a running command to the chat window.
+ * Sending is best-effort: a closed window must never break the command itself.
+ */
+function sendToolStream({ command, chunk }) {
+  try {
+    if (win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
+      win.webContents.send("delshiv:tool-stream", {
+        command: String(command || "").slice(0, 120),
+        chunk: String(chunk || "").slice(0, 4000),
+        at: Date.now(),
+      });
+    }
+  } catch (err) {
+    console.warn("[tool-stream] could not forward chunk:", err?.message || err);
+  }
+}
+
+/**
+ * Runs a process like execFile, but forwards stdout chunks as they arrive.
+ * Calls cb(err, stdout, stderr) exactly once, with err.code set to the exit code on failure.
+ */
+function spawnStreamed(file, args, { cwd, timeoutMs = 15000, onChunk = null } = {}, cb) {
+  const MAX_BUFFER = 4 * 1024 * 1024;
+  let stdout = "";
+  let stderr = "";
+  let finished = false;
+  let timer = null;
+  const finish = (err) => {
+    if (finished) return;
+    finished = true;
+    if (timer) clearTimeout(timer);
+    cb(err || null, stdout, stderr);
+  };
+
+  let child;
+  try {
+    child = spawn(file, args, { cwd, windowsHide: true });
+  } catch (err) {
+    finish(err);
+    return;
+  }
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (d) => {
+    if (stdout.length < MAX_BUFFER) stdout += d;
+    if (typeof onChunk === "function") onChunk(d);
+  });
+  child.stderr.on("data", (d) => {
+    if (stderr.length < MAX_BUFFER) stderr += d;
+  });
+  child.on("error", (err) => finish(err));
+  child.on("close", (code) => {
+    if (code === 0) return finish(null);
+    const err = new Error(`Process exited with code ${code ?? "unknown"}`);
+    err.code = typeof code === "number" ? code : 1;
+    finish(err);
+  });
+  timer = setTimeout(() => {
+    try { child.kill(); } catch { /* already gone */ }
+    const err = new Error(`Command timed out after ${timeoutMs}ms`);
+    err.code = "ETIMEDOUT";
+    finish(err);
+  }, timeoutMs);
+}
+
 export async function runCommandTool(opts = {}) {
   const o = typeof opts === "string" ? { command: opts } : (opts && typeof opts === "object" ? opts : {});
   const command = String(o.command || o.cmd || o.target || "").trim();
@@ -777,15 +843,13 @@ export async function runCommandTool(opts = {}) {
         command,
       ].join("\n");
       const encoded = Buffer.from(psScript, "utf16le").toString("base64");
-      execFile(
+      spawnStreamed(
         "powershell.exe",
         ["-NoProfile", "-NonInteractive", "-InputFormat", "Text", "-OutputFormat", "Text", "-EncodedCommand", encoded],
         {
           cwd,
-          timeout: timeoutMs,
-          maxBuffer: 4 * 1024 * 1024,
-          windowsHide: true,
-          encoding: "utf8",
+          timeoutMs,
+          onChunk: (chunk) => sendToolStream({ command, chunk }),
         },
         onDone
       );
