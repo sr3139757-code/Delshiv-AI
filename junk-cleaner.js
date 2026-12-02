@@ -49,7 +49,9 @@ async function walkFilesAsync(dir, out = [], dirs = [], depth = 0) {
 function getRecycleBinStats() {
   return new Promise((resolve) => {
     const ps = `$rb = (New-Object -ComObject Shell.Application).NameSpace(10).Items(); $c = 0; $b = 0; foreach($i in $rb){ $c++; $b += [int64]$i.Size }; @{ count=$c; bytes=$b } | ConvertTo-Json -Compress`;
-    execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], { timeout: 8000, windowsHide: true }, (err, stdout) => {
+    const psExe = path.join(process.env.SystemRoot || "C:\\Windows", "System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+  const exePath = fs.existsSync(psExe) ? psExe : "powershell.exe";
+  execFile(exePath, ["-NoProfile", "-NonInteractive", "-Command", ps], { timeout: 8000, windowsHide: true }, (err, stdout) => {
       if (err || !stdout) return resolve({ count: 0, bytes: 0 });
       try { resolve(JSON.parse(stdout.trim())); } catch { resolve({ count: 0, bytes: 0 }); }
     });
@@ -58,7 +60,9 @@ function getRecycleBinStats() {
 
 function emptyRecycleBin() {
   return new Promise((resolve) => {
-    execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Clear-RecycleBin -Force -ErrorAction SilentlyContinue"], { timeout: 15000, windowsHide: true }, (err) => {
+    const psExe = path.join(process.env.SystemRoot || "C:\\Windows", "System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+  const exePath = fs.existsSync(psExe) ? psExe : "powershell.exe";
+  execFile(exePath, ["-NoProfile", "-NonInteractive", "-Command", "Clear-RecycleBin -Force -ErrorAction SilentlyContinue"], { timeout: 15000, windowsHide: true }, (err) => {
       resolve(!err);
     });
   });

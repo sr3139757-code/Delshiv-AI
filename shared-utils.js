@@ -70,8 +70,9 @@ export function runPowerShellDetailed(script, { timeout = 12000, maxBuffer = 4 *
   if (cwd) execOpts.cwd = cwd;
 
   return new Promise((resolve) => {
+    const psExe = path.join(process.env.SystemRoot || "C:\\Windows", "System32\\WindowsPowerShell\\v1.0\\powershell.exe");
     execFile(
-      "powershell.exe",
+      fs.existsSync(psExe) ? psExe : "powershell.exe",
       ["-NoProfile", "-NonInteractive", "-InputFormat", "Text", "-OutputFormat", "Text", "-EncodedCommand", encoded],
       execOpts,
       (err, stdout, stderr) => {

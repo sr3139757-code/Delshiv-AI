@@ -843,8 +843,9 @@ export async function runCommandTool(opts = {}) {
         command,
       ].join("\n");
       const encoded = Buffer.from(psScript, "utf16le").toString("base64");
+      const psExe = path.join(process.env.SystemRoot || "C:\\Windows", "System32\\WindowsPowerShell\\v1.0\\powershell.exe");
       spawnStreamed(
-        "powershell.exe",
+        fs.existsSync(psExe) ? psExe : "powershell.exe",
         ["-NoProfile", "-NonInteractive", "-InputFormat", "Text", "-OutputFormat", "Text", "-EncodedCommand", encoded],
         {
           cwd,

@@ -265,8 +265,9 @@ while ($true) {
 
 function startHelper() {
   const encoded = Buffer.from(helperScript(), "utf16le").toString("base64");
+  const psExe = path.join(process.env.SystemRoot || "C:\\Windows", "System32\\WindowsPowerShell\\v1.0\\powershell.exe");
   const proc = spawn(
-    "powershell.exe",
+    fs.existsSync(psExe) ? psExe : "powershell.exe",
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
     { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] }
   );
