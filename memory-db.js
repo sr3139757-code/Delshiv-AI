@@ -19,6 +19,7 @@ import {
   serializeVector,
 } from "./src/memory/vectorStore.js";
 import { buildBm25Index } from "./src/memory/bm25.js";
+import { findDuplicateGroups, reinforcedImportance } from "./src/memory/consolidate.js";
 
 const VALID_CATEGORIES = new Set(["preference", "project", "person", "routine", "decision", "task", "general"]);
 
@@ -299,6 +300,9 @@ export function createMemoryDb({
   const updateFactStmt = db.prepare("UPDATE memories SET fact = ?, category = ?, importance = ?, updated_at = ? WHERE id = ?");
   const touchFactAccessStmt = db.prepare(
     "UPDATE memories SET access_count = COALESCE(access_count, 0) + 1, last_accessed_at = ? WHERE id = ?"
+  );
+  const updateImportanceStmt = db.prepare(
+    "UPDATE memories SET importance = ?, updated_at = ? WHERE id = ?"
   );
   const deleteFactStmt = db.prepare("DELETE FROM memories WHERE id = ?");
   const selectFactById = db.prepare(
@@ -1007,7 +1011,15 @@ Assistant: ${safeAssistant}`;
             touchFactAccessStmt.run(nowIso, s.row.id);
             s.row.access_count = (Number(s.row.access_count) || 0) + 1;
             s.row.last_accessed_at = nowIso;
-          } catch { /* non-fatal */ }
+            const nextImp = reinforcedImportance(s.row.importance, { recalledCount: s.row.access_count });
+            if (nextImp !== Number(s.row.importance)) {
+              updateImportanceStmt.run(nextImp, nowIso, s.row.id);
+              audit("memory_reinforce", `#${s.row.id} importance ${s.row.importance} -> ${nextImp}`);
+              s.row.importance = nextImp;
+            }
+          } catch (err) {
+            log("memory-db reinforce", err);
+          }
         }
       }
     }
@@ -1418,6 +1430,33 @@ Assistant: ${safeAssistant}`;
     };
   }
 
+  /**
+   * Finds near-duplicate facts and, unless dryRun is set, removes the weaker copies.
+   * The strongest copy (by importance, then access count, then age) is always kept.
+   */
+  function consolidateDuplicates({ dryRun = true, threshold = 0.8 } = {}) {
+    ensureOpen();
+    const groups = findDuplicateGroups(selectAllFacts.all(), { threshold });
+    const byId = new Map(selectAllFacts.all().map((r) => [r.id, r]));
+    const preview = groups.map((g) => ({
+      keep: byId.get(g.keep)?.fact || String(g.keep),
+      drop: g.drop.map((id) => byId.get(id)?.fact || String(id)),
+    }));
+    if (dryRun) return { dryRun: true, groups: groups.length, preview };
+
+    let removed = 0;
+    for (const g of groups) {
+      for (const id of g.drop) {
+        deleteFactStmt.run(id);
+        removeVectorRecord("fact", id);
+        pendingEmbedQueue.delete(`fact:${id}`);
+        removed++;
+      }
+    }
+    audit("memory_consolidate", `removed ${removed} duplicate facts in ${groups.length} groups`);
+    return { dryRun: false, groups: groups.length, removed, preview };
+  }
+
   function deleteFact(idOrQuery) {
     ensureOpen();
     const key = String(idOrQuery ?? "").trim();
@@ -1482,6 +1521,7 @@ Assistant: ${safeAssistant}`;
     listFacts,
     updateFact,
     deleteFact,
+    consolidateDuplicates,
     getAuditLog,
     searchPastChats,
     searchPastChatsAsync,
