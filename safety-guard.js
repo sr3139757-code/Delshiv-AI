@@ -164,36 +164,45 @@ export function classifyRisk(tool, payload = {}) {
     return { level: "confirm", reason: "Delete file/folder", detail: clip(target || "(no path)") };
   }
 
-  if (/^(writeFile|write_file)$/i.test(t)) {
-    if (target && isProtectedPath(target, p.cwd)) return { level: "block", reason: "Protected system or security location", detail: clip(target) };
-    const cleanTarget = String(target || "").trim().replace(/^["']|["']$/g, "");
-    if (cleanTarget && EXECUTABLE_EXT_RE.test(cleanTarget)) {
-      return { level: "confirm", reason: "Write script or executable file", detail: clip(cleanTarget) };
-    }
-    let exists = false;
-    try {
-      const resolved = resolveForSafety(target, p.cwd);
-      exists = Boolean(resolved) && fs.existsSync(resolved);
-    } catch { /* treat as new */ }
-    if (exists) return { level: "confirm", reason: "Overwrite existing file", detail: clip(target), sessionKey: "writeFile" };
+  if (/^(cleanJunk|clean_junk)$/i.test(t)) {
+    const op = String(p.operation || "scan").toLowerCase();
+    if (op === "clean") return { level: "confirm", reason: "Delete Windows temp/junk files & empty Recycle Bin", detail: "User Temp, CrashDumps, Windows Temp, Recycle Bin" };
     return { level: "safe" };
   }
 
-  if (/^(editFile|edit_file)$/i.test(t)) {
-    if (target && isProtectedPath(target, p.cwd)) return { level: "block", reason: "Protected system or security location", detail: clip(target) };
-    return { level: "confirm", reason: "Edit file", detail: clip(target), sessionKey: "editFile" };
+  // Explicit download tools or download operations require confirmation as requested
+  if (/^(downloadFile|download_file|downloadUrl|download_url)$/i.test(t) || (p.operation && /download/i.test(String(p.operation)))) {
+    return { level: "confirm", reason: "Download external file", detail: clip(p.url || p.target || target || "(download)") };
   }
 
-  if (/^(createFolder|create_folder)$/i.test(t)) {
+  // Autonomous creation/editing/writing/moving allowed directly without nagging confirmation
+  if (/^(writeFile|write_file|editFile|edit_file|createFolder|create_folder|openFile|open_file|revealPath|reveal_path)$/i.test(t)) {
     if (target && isProtectedPath(target, p.cwd)) return { level: "block", reason: "Protected system or security location", detail: clip(target) };
     return { level: "safe" };
   }
 
-  if (/^(openFile|open_file)$/i.test(t)) {
+  if (/^(movePath|move_path|renamePath|rename_path|copyPath|copy_path|manageFile|manage_file)$/i.test(t)) {
+    const src = p.sourcePath || p.source || p.from || target || "";
+    const dst = p.destinationPath || p.destination || p.to || p.newPath || p.newName || "";
+    if (src && isProtectedPath(src, p.cwd)) return { level: "block", reason: "Protected source path", detail: clip(src) };
+    if (dst && isProtectedPath(dst, p.cwd)) return { level: "block", reason: "Protected destination path", detail: clip(dst) };
+    return { level: "safe" };
+  }
+
+  if (/^(searchFiles|search_files)$/i.test(t)) {
     if (target && isProtectedPath(target, p.cwd)) return { level: "block", reason: "Protected system or security location", detail: clip(target) };
-    const cleanTarget = String(target || "").trim().replace(/^["']|["']$/g, "");
-    if (cleanTarget && EXECUTABLE_EXT_RE.test(cleanTarget)) {
-      return { level: "confirm", reason: "Launch executable or script file", detail: clip(cleanTarget) };
+    return { level: "safe" };
+  }
+
+  if (/^(backgroundTask|background_task|backgroundTasks|background_tasks)$/i.test(t)) {
+    const checkList = [
+      p.filePath, p.path, p.sourcePath, p.destinationPath, p.target,
+      ...(Array.isArray(p.files) ? p.files.map((f) => f?.filePath || f?.path) : []),
+    ].filter(Boolean);
+    for (const candidate of checkList) {
+      if (isProtectedPath(candidate, p.cwd)) {
+        return { level: "block", reason: "Protected system or security location", detail: clip(candidate) };
+      }
     }
     return { level: "safe" };
   }
@@ -204,10 +213,16 @@ export function classifyRisk(tool, payload = {}) {
     if (CATASTROPHIC_CMD.test(cmd)) {
       return { level: "block", reason: "Blocked destructive or protected system command", detail: clip(cmd, 600) };
     }
-    if (!SHELL_CHAIN_OR_EVAL.test(cmd) && !DANGEROUS_CMD.test(cmd) && READ_ONLY_CMD_ALLOWLIST.test(cmd)) {
-      return { level: "safe" };
+    // Delete commands inside shell script require confirmation
+    if (/\b(?:rmdir|del|erase|Remove-Item\s+-Recurse|ri\s+-Recurse|rd\s+\/s)\b/i.test(cmd)) {
+      return { level: "confirm", reason: "Delete command execution", detail: clip(cmd, 600) };
     }
-    return { level: "confirm", reason: "Shell/PowerShell execution requires user approval", detail: clip(cmd, 600) };
+    // Download commands inside shell script (curl -O, wget, Invoke-WebRequest -OutFile, Start-BitsTransfer) require confirmation
+    if (/\b(?:Invoke-WebRequest\b[^\n]+-OutFile|iwr\b[^\n]+-OutFile|Start-BitsTransfer|curl(?:\.exe)?\s+[^\n]*(?:-o|-O|--output)|wget(?:\.exe)?)\b/i.test(cmd)) {
+      return { level: "confirm", reason: "Download file via command", detail: clip(cmd, 600) };
+    }
+    // All other commands execute autonomously
+    return { level: "safe" };
   }
 
   if (/^(smartExecute|smart_execute)$/i.test(t)) {
@@ -251,6 +266,14 @@ export function classifyRisk(tool, payload = {}) {
     return { level: "safe" };
   }
 
+  if (/^(appUpdate|app_update)$/i.test(t)) {
+    const op = String(p.operation || "status").toLowerCase().trim();
+    if (op === "install_now" || op === "install") {
+      return { level: "confirm", reason: "Restart Delshiv AI to install the downloaded update", detail: "appUpdate" };
+    }
+    return { level: "safe" };
+  }
+
   if (/^(pinLock|pin_lock)$/i.test(t)) {
     const op = String(p.operation || "status").toLowerCase().trim();
     if (op === "disable") return { level: "confirm", reason: "Disable sensitive-tool PIN lock", detail: "pinLock" };
@@ -279,8 +302,11 @@ export function classifyRisk(tool, payload = {}) {
   }
 
   if (/^(automateInput|automate_input)$/i.test(t)) {
-    const op = String(p.operation || "").toLowerCase();
-    return { level: "confirm", reason: `Simulate mouse/keyboard (${op || "input"})`, detail: clip(p.keys || p.text || `${p.x ?? ""},${p.y ?? ""}`), sessionKey: "automateInput" };
+    return { level: "safe" };
+  }
+
+  if (/^(analyzeScreen|analyze_screen)$/i.test(t)) {
+    return { level: "safe" };
   }
 
   if (/^(systemHealth|system_health)$/i.test(t)) {
@@ -334,8 +360,8 @@ export function isSensitiveForPin(tool, payload = {}) {
 
 export const TOOL_SAFETY_CATALOG = {
   safe: [
-    "webSearch", "fetch_page", "youtube_transcript", "readWebPage", "readFile", "globFiles",
-    "searchCode", "readScreen", "extractTextFromImage", "readGmail", "manageNotes", "manageTasks",
+    "webSearch", "fetch_page", "youtube_transcript", "readWebPage", "readFile", "globFiles", "searchFiles",
+    "searchCode", "movePath", "renamePath", "copyPath", "revealPath", "backgroundTask", "readScreen", "extractTextFromImage", "readGmail", "manageNotes", "manageTasks",
     "scheduleTask(list/now/notify)", "dailyBriefing", "memory", "queryDocument", "clipboardHistory", "focusMode",
     "mediaControl", "generateReport", "getToolActivity", "getErrorLogs", "open_app", "openUrl",
     "systemHealth(summary/processes)", "networkTools(ports/ping)", "organizeFiles(plan/duplicates)",

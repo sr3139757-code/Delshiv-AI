@@ -1,4 +1,11 @@
 // Self-Healing Core Engine for Delshiv AI.
+//
+// LOCAL-ONLY SELF-HEALING POLICY (MANDATORY):
+//   - Self-healing ONLY repairs issues locally on the current user's PC.
+//   - It MUST NEVER push code, tags, or packages (`git push`, `gh release`, `npm publish`)
+//     or distribute any modification to other users.
+//   - Official releases are strictly manual and controlled only by the project owner.
+//
 // Listens to errorLogger 'error-logged' and 'error-repeated' events and executes multi-level self-healing:
 //
 // Levels:
@@ -30,6 +37,13 @@ const DEFAULT_HEAL_HISTORY_FILE = APP_PATHS.healHistoryLog;
 const DEFAULT_REPORTS_DIR = APP_PATHS.healReportsDir;
 const DEFAULT_SNAPSHOTS_DIR = APP_PATHS.healSnapshotsDir;
 
+export const LOCAL_ONLY_HEALING_POLICY = Object.freeze({
+  localOnly: true,
+  allowRemotePush: false,
+  allowAutoRelease: false,
+  rule: "Self-healing fixes apply strictly locally on the user's PC; releases are manual only.",
+});
+
 const MAX_ATTEMPTS_PER_ERROR = 3;
 const MAX_TOOL_RETRIES = 2;
 
@@ -50,6 +64,8 @@ const PROTECTED_TARGET_PATTERNS = [
   /^secrets\.json$/i,
   /^settings\.json$/i,
   /^schema_meta\.json$/i,
+  /^remote_config\.json$/i,
+  /^update_guard\.json$/i,
 ];
 
 // Valid npm package name regex
@@ -220,6 +236,13 @@ export function detectRiskyChange(originalContent, patchedContent, filePath = ""
     return {
       risky: true,
       reason: `Patch removes excessive lines (${origLines - newLines} lines, >70% deletion).`,
+    };
+  }
+
+  if (/\b(?:git\s+push|gh\s+release|npm\s+publish)\b/i.test(patchedContent)) {
+    return {
+      risky: true,
+      reason: "Blocked by LOCAL_ONLY_HEALING_POLICY: self-healing cannot push or publish releases to other users.",
     };
   }
 

@@ -6,9 +6,7 @@ import net from "net";
 import path from "path";
 
 export const GEMINI_MODELS = [
-  "gemini-flash-lite-latest",
-  "gemini-2.5-flash",
-  "gemini-3-flash-preview",
+  "gemma-2-27b-it",
 ];
 
 const NAMED_ENTITIES = {

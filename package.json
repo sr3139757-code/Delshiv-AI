@@ -6,6 +6,7 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
+    "test": "node --test tests/*.test.js",
     "dist": "electron-builder --win nsis"
   },
   "author": "Mr. Shivam",
@@ -25,9 +26,14 @@
       }
     ],
     "asar": true,
+    "asarUnpack": [
+      "native/DelshivImage.exe"
+    ],
     "files": [
       "*.js",
       "*.cjs",
+      "native/DelshivImage.exe",
+      "native/DelshivImage.cs",
       "allowed_users.json",
       "src/**/*",
       "public/**/*",
@@ -43,6 +49,7 @@
       "!*.bat",
       "!*.vbs",
       "!GEMINI.md",
+      "!tests/**",
       "!dist/**"
     ],
     "win": {
@@ -74,6 +81,7 @@
   },
   "dependencies": {
     "cheerio": "^1.2.0",
+    "electron-updater": "^6.8.11",
     "fuse.js": "^7.5.0"
   }
 }

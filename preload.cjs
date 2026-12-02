@@ -5,9 +5,37 @@ contextBridge.exposeInMainWorld("delshivHost", {
   getCurrentUser: () => ipcRenderer.invoke("get-current-user"),
   logout: () => ipcRenderer.invoke("logout"),
   getApiKey: () => ipcRenderer.invoke("delshiv:get-api-key"),
+  geminiGenerate: (opts = {}) => ipcRenderer.invoke("delshiv:gemini-generate", opts),
+  liveOpen: () => ipcRenderer.invoke("delshiv:live-open"),
+  liveSend: (opts = {}) => ipcRenderer.invoke("delshiv:live-send", opts),
+  liveClose: (opts = {}) => ipcRenderer.invoke("delshiv:live-close", opts),
+  onLiveEvent: (callback) => {
+    if (typeof callback !== "function") return () => {};
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("delshiv:live-event", handler);
+    return () => ipcRenderer.removeListener("delshiv:live-event", handler);
+  },
   getSettings: () => ipcRenderer.invoke("delshiv:get-settings"),
   saveSettings: (opts = {}) => ipcRenderer.invoke("delshiv:save-settings", opts),
+  getRemoteConfig: () => ipcRenderer.invoke("delshiv:get-remote-config"),
+  refreshRemoteConfig: () => ipcRenderer.invoke("delshiv:refresh-remote-config"),
+  onRemoteConfigUpdated: (callback) => {
+    if (typeof callback !== "function") return () => {};
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("delshiv:remote-config-updated", handler);
+    return () => ipcRenderer.removeListener("delshiv:remote-config-updated", handler);
+  },
   getAutoStart: () => ipcRenderer.invoke("delshiv:get-auto-start"),
+  updaterGetState: () => ipcRenderer.invoke("delshiv:updater-get-state"),
+  updaterCheck: () => ipcRenderer.invoke("delshiv:updater-check"),
+  updaterSetEnabled: (enabled) => ipcRenderer.invoke("delshiv:updater-set-enabled", Boolean(enabled)),
+  updaterInstall: (choice) => ipcRenderer.invoke("delshiv:updater-install", String(choice || "later")),
+  onUpdateStatus: (callback) => {
+    if (typeof callback !== "function") return () => {};
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("delshiv:update-status", handler);
+    return () => ipcRenderer.removeListener("delshiv:update-status", handler);
+  },
   fetchLiveNews: (opts = {}) => ipcRenderer.invoke("delshiv:fetch-live-news", opts),
   executeTool: (payload = {}) => ipcRenderer.invoke("delshiv:execute-tool", payload),
   runCommand: (opts = {}) => ipcRenderer.invoke("delshiv:run-command", opts),
@@ -15,12 +43,33 @@ contextBridge.exposeInMainWorld("delshivHost", {
   writeFile: (opts = {}) => ipcRenderer.invoke("delshiv:write-file", opts),
   editFile: (opts = {}) => ipcRenderer.invoke("delshiv:edit-file", opts),
   globFiles: (opts = {}) => ipcRenderer.invoke("delshiv:glob-files", opts),
+  searchFiles: (opts = {}) => ipcRenderer.invoke("delshiv:search-files", opts),
+  movePath: (opts = {}) => ipcRenderer.invoke("delshiv:move-path", opts),
+  renamePath: (opts = {}) => ipcRenderer.invoke("delshiv:rename-path", opts),
+  copyPath: (opts = {}) => ipcRenderer.invoke("delshiv:copy-path", opts),
+  revealPath: (opts = {}) => ipcRenderer.invoke("delshiv:reveal-path", opts),
+  bgTasksList: () => ipcRenderer.invoke("delshiv:bg-tasks-list"),
+  bgTaskRun: (opts = {}) => ipcRenderer.invoke("delshiv:bg-task-run", opts),
+  bgTaskCancel: (opts = {}) => ipcRenderer.invoke("delshiv:bg-task-cancel", opts),
+  bgTaskCancelAll: () => ipcRenderer.invoke("delshiv:bg-task-cancel-all"),
+  onBgTaskUpdate: (callback) => {
+    if (typeof callback !== "function") return () => {};
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("delshiv:bg-task-update", handler);
+    return () => ipcRenderer.removeListener("delshiv:bg-task-update", handler);
+  },
+  uploadAnalyze: (opts = {}) => ipcRenderer.invoke("delshiv:upload-analyze", opts),
+  uploadRemove: (opts = {}) => ipcRenderer.invoke("delshiv:upload-remove", opts),
+  uploadList: () => ipcRenderer.invoke("delshiv:upload-list"),
+  uploadContext: (opts = {}) => ipcRenderer.invoke("delshiv:upload-context", opts),
   webSearch: (opts = {}) => ipcRenderer.invoke("delshiv:web-search", opts),
   openUrl: (opts = {}) => ipcRenderer.invoke("delshiv:open-url", opts),
   manageNotes: (opts = {}) => ipcRenderer.invoke("delshiv:manage-notes", opts),
   manageTasks: (opts = {}) => ipcRenderer.invoke("delshiv:manage-tasks", opts),
   getTavilyKeyStatus: () => ipcRenderer.invoke("delshiv:get-tavily-key-status"),
   saveTavilyKey: (key) => ipcRenderer.invoke("delshiv:save-tavily-key", key),
+  getCloudCodeKeyStatus: () => ipcRenderer.invoke("delshiv:get-cloudcode-key-status"),
+  saveCloudCodeKey: (key) => ipcRenderer.invoke("delshiv:save-cloudcode-key", key),
   fetchPage: (opts = {}) => ipcRenderer.invoke("delshiv:fetch-page", opts),
   youtubeTranscript: (opts = {}) => ipcRenderer.invoke("delshiv:youtube-transcript", opts),
   saveApiKey: (key) => ipcRenderer.invoke("delshiv:save-api-key", key),
@@ -49,6 +98,9 @@ contextBridge.exposeInMainWorld("delshivHost", {
   memoryAutoExtract: (opts = {}) => ipcRenderer.invoke("delshiv:memory-auto-extract", opts),
   chatSearch: (opts = {}) => ipcRenderer.invoke("delshiv:chat-search", opts),
   memoryRetrieve: (opts = {}) => ipcRenderer.invoke("delshiv:memory-retrieve", opts),
+  memoryRagContext: (opts = {}) => ipcRenderer.invoke("delshiv:memory-rag-context", opts),
+  memoryRagStats: () => ipcRenderer.invoke("delshiv:memory-rag-stats"),
+  memoryBackfill: (opts = {}) => ipcRenderer.invoke("delshiv:memory-backfill", opts),
   memoryFacts: (opts = {}) => ipcRenderer.invoke("delshiv:memory-facts", opts),
   memoryUpdateFact: (opts = {}) => ipcRenderer.invoke("delshiv:memory-update-fact", opts),
   memoryDeleteFact: (opts = {}) => ipcRenderer.invoke("delshiv:memory-delete-fact", opts),
@@ -61,6 +113,9 @@ contextBridge.exposeInMainWorld("delshivHost", {
   memoryDbSaveMsg: (opts = {}) => ipcRenderer.invoke("delshiv:memory-db-save-msg", opts),
   memoryDbBootstrap: (opts = {}) => ipcRenderer.invoke("delshiv:memory-db-bootstrap", opts),
   memoryDbSummarize: (opts = {}) => ipcRenderer.invoke("delshiv:memory-db-summarize", opts),
+  memoryDbListSessions: (opts = {}) => ipcRenderer.invoke("delshiv:memory-db-list-sessions", opts),
+  memoryDbGetSession: (opts = {}) => ipcRenderer.invoke("delshiv:memory-db-get-session", opts),
+  memoryDbDeleteSession: (opts = {}) => ipcRenderer.invoke("delshiv:memory-db-delete-session", opts),
   getPcKnowledge: (opts = {}) => ipcRenderer.invoke("delshiv:pc-knowledge", opts),
   understandCommand: (opts = {}) => ipcRenderer.invoke("delshiv:understand-command", opts),
   readWebPage: (opts = {}) => ipcRenderer.invoke("delshiv:read-web-page", opts),
@@ -73,6 +128,7 @@ contextBridge.exposeInMainWorld("delshivHost", {
   readGmail: (opts = {}) => ipcRenderer.invoke("delshiv:read-gmail", opts),
   openFile: (opts = {}) => ipcRenderer.invoke("delshiv:open-file", opts),
   smartExecute: (opts = {}) => ipcRenderer.invoke("delshiv:smart-execute", opts),
+  codingAgent: (opts = {}) => ipcRenderer.invoke("delshiv:coding-agent", opts),
   systemHealth: (opts = {}) => ipcRenderer.invoke("delshiv:system-health", opts),
   networkTools: (opts = {}) => ipcRenderer.invoke("delshiv:network-tools", opts),
   ruleEngine: (opts = {}) => ipcRenderer.invoke("delshiv:rule-engine", opts),
@@ -104,6 +160,9 @@ contextBridge.exposeInMainWorld("delshivHost", {
     return () => ipcRenderer.removeListener("delshiv:clipboard-analysis", handler);
   },
   copyText: (text) => ipcRenderer.invoke("delshiv:copy-text", String(text || "")),
+  liveScreenSources: () => ipcRenderer.invoke("delshiv:live-screen-sources"),
+  liveScreenSelect: (opts = {}) => ipcRenderer.invoke("delshiv:live-screen-select", opts),
+  liveScreenSaveFrame: (opts = {}) => ipcRenderer.invoke("delshiv:live-screen-save-frame", opts),
   onTriggerVoice: (callback) => {
     if (typeof callback !== "function") return () => {};
     const handler = () => callback();

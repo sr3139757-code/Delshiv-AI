@@ -64,6 +64,7 @@ function createBackupSnapshot(paths, label) {
     paths.secrets,
     paths.legacyEnv,
     paths.schemaMeta,
+    paths.memoryDb,
     paths.memoriesJson,
     paths.notesTasks,
     paths.errorsLog,
@@ -93,11 +94,12 @@ export function runAppMigrations({
   };
   let currentVersion = Number(meta.schemaVersion) || 0;
   const applied = [];
+  let latestBackupDir = "";
 
   try {
     // Migration v0 -> v1: Move install-folder logs/ into AppData\logs\
     if (currentVersion < 1) {
-      createBackupSnapshot(paths, "v0-to-v1");
+      latestBackupDir = createBackupSnapshot(paths, "v0-to-v1");
       const legacyLogsDir = path.join(installRoot, "logs");
       if (fs.existsSync(legacyLogsDir) && path.resolve(legacyLogsDir) !== path.resolve(paths.logsDir)) {
         mergeJsonlFiles(path.join(legacyLogsDir, "errors.jsonl"), paths.errorsLog);
@@ -114,7 +116,7 @@ export function runAppMigrations({
 
     // Migration v1 -> v2: Encrypt .env API keys into AppData secrets.json & initialize versioned settings.json
     if (currentVersion < 2) {
-      createBackupSnapshot(paths, "v1-to-v2");
+      latestBackupDir = createBackupSnapshot(paths, "v1-to-v2");
       const installEnv = path.join(installRoot, ".env");
 
       if (secretsStore) {
@@ -153,6 +155,26 @@ export function runAppMigrations({
       applied.push({ version: 2, at: new Date().toISOString(), note: "Encrypted secrets.json + versioned settings.json" });
     }
 
+    // Migration v2 -> v3: Snapshot SQLite memory DB prior to Hybrid Vector RAG & Temporal Decay schema upgrade
+    if (currentVersion < 3) {
+      latestBackupDir = createBackupSnapshot(paths, "v2-to-v3");
+      const existingSettings = readJsonSafe(paths.settings, null);
+      if (existingSettings && typeof existingSettings === "object") {
+        atomicWriteJson(paths.settings, {
+          ...existingSettings,
+          _schemaVersion: 3,
+          ragMemoryEnabled: existingSettings.ragMemoryEnabled !== false,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      currentVersion = 3;
+      applied.push({
+        version: 3,
+        at: new Date().toISOString(),
+        note: "Upgraded SQLite memory system to Hybrid Vector RAG + Temporal Decay (v3)",
+      });
+    }
+
     // Always ensure any newly introduced install-folder .env is imported & scrubbed if safeStorage is active
     if (secretsStore && secretsStore.canEncrypt()) {
       const installEnv = path.join(installRoot, ".env");
@@ -174,7 +196,30 @@ export function runAppMigrations({
 
     return { ok: true, schemaVersion: CURRENT_SCHEMA_VERSION, applied };
   } catch (err) {
-    if (typeof onError === "function") onError("runAppMigrations", err);
-    return { ok: false, schemaVersion: currentVersion, error: err?.message || String(err) };
+    // Automatic rollback from backup if migration fails so user data is never lost or half-converted
+    let restoredFrom = "";
+    if (latestBackupDir && fs.existsSync(latestBackupDir)) {
+      try {
+        for (const entry of fs.readdirSync(latestBackupDir, { withFileTypes: true })) {
+          if (!entry.isFile()) continue;
+          const src = path.join(latestBackupDir, entry.name);
+          const dest =
+            entry.name === "errors.jsonl" || entry.name === "heal-history.jsonl"
+              ? path.join(paths.logsDir, entry.name)
+              : path.join(paths.root, entry.name);
+          copyFileSafe(src, dest);
+        }
+        restoredFrom = latestBackupDir;
+      } catch { /* best-effort restore */ }
+    }
+    if (typeof onError === "function") {
+      onError(restoredFrom ? "runAppMigrations (restored from backup)" : "runAppMigrations", err);
+    }
+    return {
+      ok: false,
+      schemaVersion: currentVersion,
+      restoredFrom,
+      error: err?.message || String(err),
+    };
   }
 }

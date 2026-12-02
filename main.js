@@ -16,14 +16,17 @@ import { createBehaviorTracker, createOfflineQueue } from "./adaptive-offline.js
 import { buildReportMarkdown, markdownToHtml, AUDIENCES } from "./report-generator.js";
 import { classifyRisk, configureSafetyPaths, createActivityLog, isProtectedPath, isSensitiveForPin } from "./safety-guard.js";
 import { searchCode } from "./code-search.js";
+import { searchFiles as osSearchFiles, collectSpecialFolderRoots, clearFileSearchCache } from "./src/files/fileSearch.js";
+import { createUploadAnalyzer } from "./src/files/uploadAnalyzer.js";
+import { createBackgroundPool } from "./src/workers/backgroundPool.js";
 import { createMacroStore, buildBriefingText } from "./automation.js";
 import { resolveTargetDir, findDuplicates, planOrganize, applyOrganize, undoOrganize } from "./file-organizer.js";
 import { createMemoryStore } from "./memory-store.js";
 import { queryDocument } from "./document-qa.js";
-import { manageWindows, automateInput } from "./window-automation.js";
+import { manageWindows, automateInput, waitForElement } from "./window-automation.js";
 import { getSystemHealthSummary, listProcesses, killProcess, listListeningPorts, freePort, pingHost } from "./system-health.js";
 import { createRuleEngine } from "./rule-engine.js";
-import { extractTextFromImage } from "./windows-ocr.js";
+import { extractTextFromImage, captureScreen, findOnScreen, findTextOnScreen, findUiElements, describeScreen, scanScreenNow, startLiveScreenScan, stopLiveScreenScan, getLiveScreenState } from "./windows-ocr.js";
 import { getOllamaStatus, askOllama } from "./ollama-client.js";
 import { setRadioState, setBrightness, setDarkMode, setPowerPlan, SETTINGS_URIS } from "./windows-settings.js";
 import { runWithStrategies, findFileAcrossUserDirs, buildSmartStrategies } from "./smart-executor.js";
@@ -37,11 +40,24 @@ import { createPinGuard } from "./pin-guard.js";
 import { createPluginLoader } from "./plugin-loader.js";
 import { tavilyWebSearch, fetchPageWithCheerio, fetchYoutubeTranscript } from "./research-tools.js";
 import { createPcKnowledge, cleanCommandText, parseCommandIntent, logCommandTrace } from "./command-understanding.js";
+import { buildStoreLaunchPs, findInstalledAppFast, normalizeAppTarget } from "./app-launcher.js";
 import { createMemoryDb } from "./memory-db.js";
+import { runAutonomousCodingAgent, validateCodeSyntax, CLAUDE_MODELS } from "./src/coding/codingAgent.js";
 import errorLogger from "./src/healing/errorLogger.js";
-import { APP_PATHS, CURRENT_SCHEMA_VERSION, getUserDataDir as getConfigUserDataDir } from "./src/config/appConfig.js";
+import { APP_PATHS, CURRENT_SCHEMA_VERSION, REMOTE_CONFIG_URL, getUserDataDir as getConfigUserDataDir } from "./src/config/appConfig.js";
+import { createRemoteConfigManager } from "./src/config/remoteConfig.js";
 import { createSecretsStore } from "./src/config/secretsStore.js";
 import { runAppMigrations } from "./src/config/migrations.js";
+import electronUpdaterPkg from "electron-updater";
+import { createAppUpdater } from "./src/updater/appUpdater.js";
+import {
+  beginStartupHealthCheck,
+  createPreUpdateBackup,
+  markHealthyStart,
+  markPendingUpdate,
+  restoreAppDataFromBackup,
+  writeUpdateFailureReport,
+} from "./src/updater/updateSafety.js";
 import {
   GEMINI_MODELS,
   atomicWriteJson,
@@ -54,6 +70,90 @@ import {
 } from "./shared-utils.js";
 
 let memoryDb = null;
+let appUpdater = null;
+let remoteConfigManager = null;
+
+function initRemoteConfig() {
+  if (remoteConfigManager) return remoteConfigManager;
+  const curVer = typeof app?.getVersion === "function" ? app.getVersion() : "1.0.0";
+  remoteConfigManager = createRemoteConfigManager({
+    url: REMOTE_CONFIG_URL,
+    cacheFile: APP_PATHS.remoteConfig,
+    currentVersion: curVer,
+    onUpdate: (st) => sendToRenderer("delshiv:remote-config-updated", st),
+    onError: (a, e) => logBackendError(a, e, { source: "remoteConfig" }),
+  });
+  return remoteConfigManager;
+}
+
+function readAutoUpdateEnabled() {
+  // Auto-update is permanently ON (no user toggle)
+  return true;
+}
+
+function ensureAutoStartEnabled() {
+  try {
+    if (!app || typeof app.setLoginItemSettings !== "function") {
+      return { ok: false, error: "app.setLoginItemSettings is not supported in this environment." };
+    }
+    if (!app.isPackaged) {
+      return {
+        ok: true,
+        openAtLogin: false,
+        skipped: true,
+        reason: "Auto-start applies only to the installed app (dev mode would register bare electron.exe).",
+      };
+    }
+    app.setLoginItemSettings({ openAtLogin: true, name: "Delshiv AI" });
+    return { ok: true, openAtLogin: true };
+  } catch (err) {
+    logBackendError("ensureAutoStartEnabled", err);
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
+function initAppUpdater() {
+  if (appUpdater || !app) return appUpdater;
+  try {
+    const autoUpdater = electronUpdaterPkg.autoUpdater;
+    const devTest = process.env.DELSHIV_UPDATE_DEV === "1";
+    if (devTest) autoUpdater.forceDevUpdateConfig = true;
+    appUpdater = createAppUpdater({
+      autoUpdater,
+      app,
+      isEnabled: readAutoUpdateEnabled,
+      notify: (payload) => sendToRenderer("delshiv:update-status", payload),
+      reportError: (action, err) => logBackendError(action, err, { source: "updater" }),
+      onBeforeInstall: ({ fromVersion, toVersion }) => {
+        try {
+          const b = createPreUpdateBackup({ paths: APP_PATHS, fromVersion, toVersion, keep: 2 });
+          markPendingUpdate({
+            guardFile: APP_PATHS.updateGuard,
+            fromVersion,
+            toVersion,
+            backupDir: b.backupDir,
+          });
+          return b;
+        } catch (err) {
+          writeUpdateFailureReport({
+            paths: APP_PATHS,
+            title: "Pre-Update AppData Backup Failed",
+            error: err,
+            details: { fromVersion, toVersion },
+            reportError: (a, e) => logBackendError(a, e, { source: "updater" }),
+          });
+          return { ok: false };
+        }
+      },
+      logFile: APP_PATHS.updaterLog,
+      allowDev: devTest,
+    });
+    appUpdater.start();
+  } catch (err) {
+    logBackendError("updater [init]", err, { source: "updater" });
+  }
+  return appUpdater;
+}
 let activeSessionId = "";
 
 let pcKnowledge = null;
@@ -74,13 +174,46 @@ let activityLog = null;
 
 let behavior = null;
 let offlineQueue = null;
+let backgroundPool = null;
+let uploadAnalyzer = null;
+
+export function getUploadAnalyzer() {
+  if (uploadAnalyzer) return uploadAnalyzer;
+  uploadAnalyzer = createUploadAnalyzer({
+    uploadsDir: APP_PATHS.uploadsDir,
+    onError: (where, err) => logBackendError(`uploadAnalyzer [${where}]`, err, { source: "uploadAnalyzer" }),
+  });
+  void uploadAnalyzer.cleanupStaleFiles();
+  return uploadAnalyzer;
+}
+
+export function getBackgroundPool() {
+  if (backgroundPool) return backgroundPool;
+  backgroundPool = createBackgroundPool({
+    onError: (where, err) => logBackendError(`backgroundPool [${where}]`, err, { source: "worker_threads" }),
+  });
+  backgroundPool.on("task-update", ({ event, task }) => {
+    if (event === "completed") {
+      clearFileSearchCache();
+    }
+    if (event === "failed" && task?.error) {
+      logBackendError(`bgTask (${task.label || task.type})`, new Error(task.error), { source: "backgroundPool" });
+    }
+    sendToRenderer("delshiv:bg-task-update", {
+      event,
+      task,
+      stats: backgroundPool?.getStats(),
+    });
+  });
+  return backgroundPool;
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 if (!__dirname.includes(".asar")) {
   try { process.chdir(__dirname); } catch { /* ignore */ }
 }
 
-const { app, BrowserWindow, Menu, session, shell, ipcMain, clipboard, desktopCapturer, screen, globalShortcut, Notification, safeStorage } =
+const { app, BrowserWindow, Menu, session, shell, ipcMain, clipboard, desktopCapturer, screen, globalShortcut, Notification, safeStorage, dialog } =
   typeof electronPkg === "object" && electronPkg !== null ? electronPkg : {};
 
 const gotSingleInstanceLock = app ? app.requestSingleInstanceLock() : true;
@@ -139,7 +272,9 @@ export function logBackendError(action, err, extra = {}) {
     if (win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
       win.webContents.send("delshiv:error-log", entry);
     }
-  } catch { }
+  } catch (err) {
+    console.warn("[error-log] could not forward entry to renderer:", err?.message || err);
+  }
 
   if (!extra?._fromErrorLogger) {
     try {
@@ -200,6 +335,26 @@ export function saveStoredTavilyKey(key) {
   return getSecretsStore().setSecret("TAVILY_API_KEY", clean);
 }
 
+export function readStoredCloudCodeKey() {
+  const store = getSecretsStore();
+  const fromCloud = store.getSecret("CLOUD_CODE_API_KEY");
+  if (fromCloud) return fromCloud;
+  const fromAnthropic = store.getSecret("ANTHROPIC_API_KEY");
+  if (fromAnthropic) return fromAnthropic;
+  return String(process.env.CLOUD_CODE_API_KEY || process.env.ANTHROPIC_API_KEY || "").trim();
+}
+
+export function saveStoredCloudCodeKey(key) {
+  const clean = String(key || "").trim();
+  if (!clean || clean.length < 10 || /[\r\n\0]/.test(clean)) return false;
+  const store = getSecretsStore();
+  store.setSecret("CLOUD_CODE_API_KEY", clean);
+  store.setSecret("ANTHROPIC_API_KEY", clean);
+  process.env.CLOUD_CODE_API_KEY = clean;
+  process.env.ANTHROPIC_API_KEY = clean;
+  return true;
+}
+
 export function saveStoredApiKey(key) {
   const clean = String(key || "").trim();
   if (/[\r\n\0]/.test(clean) || !API_KEY_RE.test(clean)) {
@@ -244,13 +399,34 @@ export function registerFirstAvailableShortcut(label, candidates = [], callback,
   return { ok: false, accelerator: null, tried, label };
 }
 
+// Index into desktopCapturer screen sources chosen in the Live Screen panel.
+let liveScreenSelection = 0;
+
 function createWindow() {
   if (session?.defaultSession) {
-    const ALLOWED_PERMS = new Set(["media", "notifications", "clipboard-read", "clipboard-sanitized-write", "fullscreen"]);
+    const ALLOWED_PERMS = new Set(["media", "display-capture", "notifications", "clipboard-read", "clipboard-sanitized-write", "fullscreen"]);
     const isLocalOrigin = (wc, requestingOrigin) => {
       const url = requestingOrigin || wc?.getURL?.() || "";
       return url === "" || url.startsWith("file://");
     };
+    // Live screen sharing: the app's own window may request the display stream. The stream is
+    // granted only for the screen chosen in the Live Screen panel and only to local (file://) pages.
+    session.defaultSession.setDisplayMediaRequestHandler(
+      async (request, callback) => {
+        try {
+          const frameUrl = String(request?.frame?.url || "");
+          if (!frameUrl.startsWith("file://")) return callback({});
+          const sources = await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 0, height: 0 } });
+          if (!sources.length) return callback({});
+          const idx = Math.min(sources.length - 1, Math.max(0, liveScreenSelection));
+          callback({ video: sources[idx] });
+        } catch (err) {
+          logBackendError("liveScreen.displayMedia", err, { source: "main.js:liveScreen" });
+          callback({});
+        }
+      },
+      { useSystemPicker: false }
+    );
     session.defaultSession.setPermissionCheckHandler((wc, permission, requestingOrigin) =>
       ALLOWED_PERMS.has(permission) && isLocalOrigin(wc, requestingOrigin)
     );
@@ -327,6 +503,18 @@ function createWindow() {
 
   win.loadFile(path.join(__dirname, "public", "index.html"))
     .catch((err) => logBackendError("win.loadFile", err));
+
+  win.webContents.once("did-finish-load", () => {
+    const curVer = typeof app?.getVersion === "function" ? app.getVersion() : "1.0.0";
+    const healthyTimer = setTimeout(() => {
+      try {
+        if (win && !win.isDestroyed()) {
+          markHealthyStart({ guardFile: APP_PATHS.updateGuard, currentVersion: curVer });
+        }
+      } catch { /* non-fatal */ }
+    }, 15000);
+    healthyTimer.unref?.();
+  });
 
   win.once("ready-to-show", () => {
     if (win) {
@@ -676,8 +864,18 @@ function resolveFilePath(rawPath, baseDir = __dirname) {
   }
   const m = clean.match(/^(desktop|downloads?|documents?|pictures?|videos?|music)(?:[\\/](.*))?$/i);
   if (m) {
-    const base = getSpecialUserDir(m[1]);
-    return m[2] ? path.join(base, m[2]) : base;
+    const alias = m[1].toLowerCase();
+    const rel = m[2] || "";
+    const primaryBase = getSpecialUserDir(alias);
+    const primaryTarget = rel ? path.join(primaryBase, rel) : primaryBase;
+    if (fs.existsSync(primaryTarget)) return primaryTarget;
+    // Check all physical variants (e.g. OneDrive Desktop + standard C:\Users\<user>\Desktop + Public Desktop)
+    const variants = collectSpecialFolderRoots(alias, { primaryDirs: getAllSpecialUserDirs(), workspaceDir: __dirname });
+    for (const v of variants) {
+      const candidate = rel ? path.join(v, rel) : v;
+      if (fs.existsSync(candidate)) return candidate;
+    }
+    return primaryTarget;
   }
   return path.isAbsolute(clean) ? path.normalize(clean) : path.resolve(baseDir, clean);
 }
@@ -726,6 +924,7 @@ export async function createFolderTool(opts = {}) {
     if (!stat.isDirectory()) {
       throw new Error(`Failed to verify created directory at ${targetDir}`);
     }
+    clearFileSearchCache();
     return {
       ok: true,
       action: actionName,
@@ -765,6 +964,7 @@ export async function deletePathTool(opts = {}) {
         throw new Error("Recycle Bin API is unavailable; pass permanent=true explicitly to delete permanently.");
       }
       await shell.trashItem(resolved);
+      clearFileSearchCache();
       return {
         ok: true,
         action: actionName,
@@ -775,6 +975,7 @@ export async function deletePathTool(opts = {}) {
     }
 
     await fs.promises.rm(resolved, { recursive: true, force: true });
+    clearFileSearchCache();
     return {
       ok: true,
       action: actionName,
@@ -844,21 +1045,37 @@ export async function writeFileTool(opts = {}) {
       throw new Error(`File already exists and overwrite=false: ${resolved}`);
     }
 
-    await fs.promises.mkdir(path.dirname(resolved), { recursive: true });
-    if (append) {
-      await fs.promises.appendFile(resolved, content, "utf-8");
-    } else {
-      atomicWriteText(resolved, content);
+    const pool = getBackgroundPool();
+    const job = pool.enqueue({
+      type: "writeFile",
+      label: `Write ${path.basename(resolved)}`,
+      lockPath: resolved,
+      payload: { filePath: resolved, content, append, overwrite },
+    });
+    if (!job.ok) throw new Error(job.error || "Failed to enqueue file write.");
+
+    if (o.background === true || o.async === true) {
+      return {
+        ok: true,
+        queued: true,
+        background: true,
+        taskId: job.taskId,
+        action: actionName,
+        filePath: resolved,
+        message: `Started writing "${path.basename(resolved)}" in a background worker thread. You can keep talking; I will update you when it finishes.`,
+      };
     }
 
-    const stat = await fs.promises.stat(resolved);
+    const res = await job.promise;
+    if (!res.ok) throw new Error(res.error || "Background file write failed.");
     return {
       ok: true,
       action: actionName,
-      filePath: resolved,
-      sizeBytes: stat.size,
-      appended: append,
-      message: `${append ? "Appended to" : "Wrote"} ${resolved} (${stat.size} bytes)`,
+      taskId: job.taskId,
+      filePath: res.filePath || resolved,
+      sizeBytes: res.sizeBytes,
+      appended: Boolean(res.appended),
+      message: res.message,
     };
   } catch (err) {
     const logEntry = logBackendError(actionName, err, { source: "main.js:writeFile" });
@@ -907,96 +1124,329 @@ export async function editFileTool(opts = {}) {
   }
 }
 
-function globToRegExp(globPattern) {
-  const clean = String(globPattern || "*").trim().replace(/\\/g, "/");
-  let regexStr = "^";
-  for (let i = 0; i < clean.length; i++) {
-    const c = clean[i];
-    if (c === "*") {
-      if (clean[i + 1] === "*") {
-        regexStr += ".*";
-        i++;
-      } else {
-        regexStr += "[^/]*";
-      }
-    } else if (c === "?") {
-      regexStr += "[^/]";
-    } else if (".+^$()|[]{}\\".includes(c)) {
-      regexStr += "\\" + c;
-    } else {
-      regexStr += c;
-    }
-  }
-  regexStr += "$";
-  return new RegExp(regexStr, "i");
-}
-
 export async function globFilesTool(opts = {}) {
   const o = typeof opts === "string" ? { pattern: opts } : (opts && typeof opts === "object" ? opts : {});
   const pattern = String(o.pattern || o.query || o.target || "*").trim() || "*";
-  const baseDir = o.cwd ? resolveFilePath(o.cwd) : __dirname;
-  const maxResults = Math.min(500, Math.max(1, Number(o.maxResults) || 150));
   const actionName = `globFiles (${pattern})`;
 
   try {
-    const stat = await fs.promises.stat(baseDir);
-    if (!stat.isDirectory()) {
-      throw new Error(`Base path is not a directory: ${baseDir}`);
+    const res = await osSearchFiles({
+      query: pattern,
+      path: o.cwd || o.path || "",
+      fileType: o.fileType || null,
+      includeFolders: o.includeFolders !== undefined ? Boolean(o.includeFolders) : true,
+      maxResults: Math.min(500, Math.max(1, Number(o.maxResults) || 150)),
+      maxDepth: Math.min(16, Math.max(1, Number(o.maxDepth) || 8)),
+      primaryDirs: getAllSpecialUserDirs(),
+      workspaceDir: __dirname,
+    });
+    if (!res.ok) {
+      return { ok: false, action: actionName, blocked: res.blocked, error: res.error };
     }
-
-    const hasSlash = pattern.includes("/") || pattern.includes("\\");
-    const matcher = globToRegExp(hasSlash ? pattern : `**/${pattern}`);
-    const nameMatcher = globToRegExp(pattern);
-    const matches = [];
-    const skipDirs = new Set(["node_modules", ".git", "dist", "build", ".next"]);
-    const visitedDirs = new Set();
-
-    async function walk(dir, depth = 0) {
-      if (matches.length >= maxResults || depth > 12) return;
-      let realDir;
-      try {
-        realDir = await fs.promises.realpath(dir);
-      } catch {
-        return;
-      }
-      if (visitedDirs.has(realDir)) return;
-      visitedDirs.add(realDir);
-
-      let entries;
-      try {
-        entries = await fs.promises.readdir(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const entry of entries) {
-        if (matches.length >= maxResults) break;
-        const fullPath = path.join(dir, entry.name);
-        const relPath = path.relative(baseDir, fullPath).replace(/\\/g, "/");
-        if (entry.isDirectory()) {
-          if (!skipDirs.has(entry.name)) {
-            await walk(fullPath, depth + 1);
-          }
-        } else if (matcher.test(relPath) || (!hasSlash && nameMatcher.test(entry.name))) {
-          matches.push({
-            path: fullPath,
-            relativePath: relPath,
-            name: entry.name,
-          });
-        }
-      }
-    }
-
-    await walk(baseDir, 0);
+    const items = res.items || [];
     return {
       ok: true,
       action: actionName,
-      baseDir,
+      baseDir: res.searchedRoots[0] || __dirname,
+      searchedRoots: res.searchedRoots,
       pattern,
-      count: matches.length,
-      files: matches,
+      count: items.length,
+      fileCount: res.fileCount,
+      folderCount: res.folderCount,
+      files: items,
+      folders: res.folders,
+      items,
+      durationMs: res.durationMs,
+      cached: res.cached,
+      message: `Found ${items.length} item(s) (${res.fileCount} file(s)/app(s), ${res.folderCount} folder(s)) across ${res.searchedRoots.join(", ")}.`,
     };
   } catch (err) {
     const logEntry = logBackendError(actionName, err, { source: "main.js:globFiles" });
+    return { ok: false, action: actionName, error: err?.message || String(err), logEntry };
+  }
+}
+
+export async function searchFilesTool(opts = {}) {
+  const o = typeof opts === "string" ? { query: opts } : (opts && typeof opts === "object" ? opts : {});
+  const query = String(o.query ?? o.pattern ?? o.target ?? "*").trim() || "*";
+  const actionName = `searchFiles (${query.slice(0, 50)})`;
+  try {
+    const res = await osSearchFiles({
+      ...o,
+      query,
+      path: o.path || o.cwd || o.dir || "",
+      primaryDirs: getAllSpecialUserDirs(),
+      workspaceDir: __dirname,
+    });
+    if (!res.ok) {
+      return { ok: false, action: actionName, blocked: res.blocked, error: res.error };
+    }
+    return {
+      ...res,
+      action: actionName,
+      baseDir: res.searchedRoots[0] || __dirname,
+      message: res.count
+        ? `Found ${res.count} item(s) (${res.fileCount} file(s)/app(s), ${res.folderCount} folder(s)) in ${res.durationMs}ms across ${res.searchedRoots.join(", ")}.`
+        : `No matches for "${query}" across ${res.searchedRoots.join(", ")}.`,
+    };
+  } catch (err) {
+    const logEntry = logBackendError(actionName, err, { source: "main.js:searchFiles" });
+    return { ok: false, action: actionName, error: err?.message || String(err), logEntry };
+  }
+}
+
+export async function movePathTool(opts = {}) {
+  const o = opts && typeof opts === "object" ? opts : {};
+  const rawSrc = o.sourcePath || o.source || o.from || o.path || o.target || "";
+  const rawDst = o.destinationPath || o.destination || o.to || o.newPath || "";
+  const actionName = `movePath (${String(rawSrc).slice(0, 40)} -> ${String(rawDst).slice(0, 40)})`;
+  try {
+    const src = resolveFilePath(rawSrc, o.cwd);
+    let dst = resolveFilePath(rawDst, o.cwd);
+    if (isProtectedPath(src, o.cwd) || isProtectedPath(dst, o.cwd)) {
+      return { ok: false, action: actionName, blocked: true, error: "Blocked protected system or security path." };
+    }
+    if (!fs.existsSync(src)) throw new Error(`Source does not exist: ${src}`);
+    if (fs.existsSync(dst) && fs.statSync(dst).isDirectory()) {
+      dst = path.join(dst, path.basename(src));
+    }
+    if (fs.existsSync(dst) && !o.overwrite) {
+      throw new Error(`Destination already exists: ${dst}`);
+    }
+
+    const job = getBackgroundPool().enqueue({
+      type: "movePath",
+      label: `Move ${path.basename(src)}`,
+      lockPath: dst,
+      payload: { sourcePath: src, destinationPath: dst, overwrite: Boolean(o.overwrite) },
+    });
+    if (!job.ok) throw new Error(job.error || "Failed to enqueue move task.");
+
+    if (o.background === true || o.async === true) {
+      return {
+        ok: true,
+        queued: true,
+        background: true,
+        taskId: job.taskId,
+        action: actionName,
+        sourcePath: src,
+        destinationPath: dst,
+        message: `Moving "${path.basename(src)}" in background worker thread.`,
+      };
+    }
+
+    const res = await job.promise;
+    if (!res.ok) throw new Error(res.error || "Move failed.");
+    return { ok: true, action: actionName, taskId: job.taskId, sourcePath: src, destinationPath: dst, message: res.message };
+  } catch (err) {
+    const logEntry = logBackendError(actionName, err, { source: "main.js:movePath" });
+    return { ok: false, action: actionName, error: err?.message || String(err), logEntry };
+  }
+}
+
+export async function renamePathTool(opts = {}) {
+  const o = opts && typeof opts === "object" ? opts : {};
+  const rawSrc = o.sourcePath || o.path || o.filePath || o.target || "";
+  const newName = String(o.newName || o.name || o.destinationPath || "").trim().replace(/[<>:"|?*]/g, "_");
+  const actionName = `renamePath (${String(rawSrc).slice(0, 40)} -> ${newName})`;
+  try {
+    if (!newName) throw new Error("New name is required.");
+    const src = resolveFilePath(rawSrc, o.cwd);
+    const dst = path.isAbsolute(newName) ? path.normalize(newName) : path.join(path.dirname(src), path.basename(newName));
+    if (isProtectedPath(src, o.cwd) || isProtectedPath(dst, o.cwd)) {
+      return { ok: false, action: actionName, blocked: true, error: "Blocked protected system or security path." };
+    }
+    if (!fs.existsSync(src)) throw new Error(`Path does not exist: ${src}`);
+    if (fs.existsSync(dst) && src.toLowerCase() !== dst.toLowerCase()) {
+      throw new Error(`Target name already exists: ${dst}`);
+    }
+    await fs.promises.rename(src, dst);
+    clearFileSearchCache();
+    return { ok: true, action: actionName, oldPath: src, newPath: dst, message: `Renamed "${path.basename(src)}" to "${path.basename(dst)}"` };
+  } catch (err) {
+    const logEntry = logBackendError(actionName, err, { source: "main.js:renamePath" });
+    return { ok: false, action: actionName, error: err?.message || String(err), logEntry };
+  }
+}
+
+export async function copyPathTool(opts = {}) {
+  const o = opts && typeof opts === "object" ? opts : {};
+  const rawSrc = o.sourcePath || o.source || o.from || o.path || "";
+  const rawDst = o.destinationPath || o.destination || o.to || "";
+  const actionName = `copyPath (${String(rawSrc).slice(0, 40)} -> ${String(rawDst).slice(0, 40)})`;
+  try {
+    const src = resolveFilePath(rawSrc, o.cwd);
+    let dst = resolveFilePath(rawDst, o.cwd);
+    if (isProtectedPath(src, o.cwd) || isProtectedPath(dst, o.cwd)) {
+      return { ok: false, action: actionName, blocked: true, error: "Blocked protected system or security path." };
+    }
+    if (!fs.existsSync(src)) throw new Error(`Source does not exist: ${src}`);
+    if (fs.existsSync(dst) && fs.statSync(dst).isDirectory()) {
+      dst = path.join(dst, path.basename(src));
+    }
+
+    const job = getBackgroundPool().enqueue({
+      type: "copyPath",
+      label: `Copy ${path.basename(src)}`,
+      lockPath: dst,
+      payload: { sourcePath: src, destinationPath: dst, overwrite: Boolean(o.overwrite) },
+    });
+    if (!job.ok) throw new Error(job.error || "Failed to enqueue copy task.");
+
+    if (o.background === true || o.async === true) {
+      return {
+        ok: true,
+        queued: true,
+        background: true,
+        taskId: job.taskId,
+        action: actionName,
+        sourcePath: src,
+        destinationPath: dst,
+        message: `Copying "${path.basename(src)}" in background worker thread.`,
+      };
+    }
+
+    const res = await job.promise;
+    if (!res.ok) throw new Error(res.error || "Copy failed.");
+    return { ok: true, action: actionName, taskId: job.taskId, sourcePath: src, destinationPath: dst, message: res.message };
+  } catch (err) {
+    const logEntry = logBackendError(actionName, err, { source: "main.js:copyPath" });
+    return { ok: false, action: actionName, error: err?.message || String(err), logEntry };
+  }
+}
+
+export async function revealPathTool(opts = {}) {
+  const o = typeof opts === "string" ? { path: opts } : (opts && typeof opts === "object" ? opts : {});
+  const raw = o.path || o.filePath || o.targetPath || o.target || "";
+  const actionName = `revealPath (${String(raw).slice(0, 50)})`;
+  try {
+    const resolved = resolveFilePath(raw, o.cwd);
+    if (isProtectedPath(resolved, o.cwd)) {
+      return { ok: false, action: actionName, blocked: true, error: `Blocked protected path: ${resolved}` };
+    }
+    if (!fs.existsSync(resolved)) throw new Error(`Path does not exist: ${resolved}`);
+    if (fs.statSync(resolved).isDirectory()) {
+      const errStr = await shell.openPath(resolved);
+      if (errStr) throw new Error(errStr);
+    } else {
+      shell.showItemInFolder(resolved);
+    }
+    return { ok: true, action: actionName, path: resolved, message: `Opened in File Explorer: ${resolved}` };
+  } catch (err) {
+    const logEntry = logBackendError(actionName, err, { source: "main.js:revealPath" });
+    return { ok: false, action: actionName, error: err?.message || String(err), logEntry };
+  }
+}
+
+export async function backgroundTaskTool(opts = {}) {
+  const o = opts && typeof opts === "object" ? opts : {};
+  const op = String(o.operation || o.op || "status").toLowerCase().trim();
+  const actionName = `backgroundTask (${op})`;
+  const pool = getBackgroundPool();
+
+  try {
+    if (op === "status" || op === "list") {
+      const tasks = pool.listTasks({ includeFinished: o.includeFinished !== false });
+      const stats = pool.getStats();
+      return {
+        ok: true,
+        action: actionName,
+        tasks,
+        stats,
+        message: stats.running || stats.queued
+          ? `Background workers: ${stats.running} running, ${stats.queued} queued, ${stats.completed} completed.`
+          : `No background tasks currently running (${stats.completed} completed).`,
+      };
+    }
+
+    if (op === "cancel" || op === "stop") {
+      const res = pool.cancelTask(o.taskId || o.id || o.name || o.label || o.target || "");
+      return { action: actionName, ...res };
+    }
+
+    if (op === "cancel_all" || op === "stop_all" || op === "stopall") {
+      const res = pool.cancelAllTasks();
+      return { action: actionName, ...res };
+    }
+
+    if (op === "write_file" || op === "writefile") {
+      return await writeFileTool({ ...o, background: true });
+    }
+
+    if (op === "write_batch" || op === "writebatch") {
+      const rawFiles = Array.isArray(o.files) ? o.files : [];
+      if (!rawFiles.length) throw new Error("write_batch requires a non-empty 'files' array.");
+      const prepared = rawFiles.map((item, idx) => {
+        const rawP = item?.filePath || item?.path;
+        if (!rawP) throw new Error(`Batch item #${idx + 1} is missing filePath.`);
+        const resolved = resolveFilePath(rawP, o.cwd);
+        if (isProtectedPath(resolved, o.cwd)) {
+          throw new Error(`Protected system or security path rejected: ${resolved}`);
+        }
+        return {
+          filePath: resolved,
+          content: String(item.content ?? ""),
+          append: Boolean(item.append),
+        };
+      });
+      const label = String(o.label || o.name || `Batch write (${prepared.length} files)`);
+      const job = pool.enqueue({
+        type: "writeBatchFiles",
+        label,
+        lockPath: prepared.length === 1 ? prepared[0].filePath : "",
+        payload: { files: prepared },
+      });
+      if (!job.ok) throw new Error(job.error);
+      return {
+        ok: true,
+        queued: true,
+        background: true,
+        taskId: job.taskId,
+        action: actionName,
+        count: prepared.length,
+        message: `Queued "${label}" in background worker thread. Conversation stays live and you will be notified upon completion.`,
+      };
+    }
+
+    if (op === "generate_report" || op === "report") {
+      return await generateReportTool({ ...o, background: true });
+    }
+
+    if (op === "copy") {
+      return await copyPathTool({ ...o, background: true });
+    }
+
+    if (op === "move") {
+      return await movePathTool({ ...o, background: true });
+    }
+
+    if (op === "search_files" || op === "search") {
+      const query = String(o.query || o.pattern || o.target || "*").trim() || "*";
+      const job = pool.enqueue({
+        type: "searchFiles",
+        label: `Background search (${query.slice(0, 35)})`,
+        payload: {
+          ...o,
+          query,
+          path: o.path || o.cwd || o.dir || "",
+          primaryDirs: getAllSpecialUserDirs(),
+          workspaceDir: __dirname,
+        },
+      });
+      if (!job.ok) throw new Error(job.error);
+      return {
+        ok: true,
+        queued: true,
+        background: true,
+        taskId: job.taskId,
+        action: actionName,
+        message: `Started background file search for "${query}".`,
+      };
+    }
+
+    throw new Error(`Unsupported backgroundTask operation "${op}". Valid: status, list, write_file, write_batch, generate_report, copy, move, search_files, cancel, cancel_all.`);
+  } catch (err) {
+    const logEntry = logBackendError(actionName, err, { source: "main.js:backgroundTask" });
     return { ok: false, action: actionName, error: err?.message || String(err), logEntry };
   }
 }
@@ -1384,15 +1834,33 @@ export async function generateReportTool(opts = {}) {
     while (fs.existsSync(`${base}.md`) || fs.existsSync(`${base}.html`)) {
       base = path.join(dir, `report_${audience}_${stamp}_${seq++}`);
     }
-    const files = [];
-    if (format === "markdown" || format === "both") {
-      atomicWriteText(`${base}.md`, markdown);
-      files.push(`${base}.md`);
+
+    const job = getBackgroundPool().enqueue({
+      type: "generateReportFiles",
+      label: `Generate ${audience} report`,
+      lockPath: base,
+      payload: { basePath: base, markdown, title, format },
+    });
+    if (!job.ok) throw new Error(job.error || "Failed to enqueue report generation.");
+
+    if (o.background === true || o.async === true) {
+      return {
+        ok: true,
+        queued: true,
+        background: true,
+        taskId: job.taskId,
+        action: actionName,
+        title,
+        audience,
+        metrics,
+        message: `Generating ${audience} report "${title}" in background worker thread.`,
+      };
     }
-    if (format === "html" || format === "both") {
-      atomicWriteText(`${base}.html`, markdownToHtml(markdown, title));
-      files.push(`${base}.html`);
-    }
+
+    const workerRes = await job.promise;
+    if (!workerRes.ok) throw new Error(workerRes.error || "Background report generation failed.");
+    const files = Array.isArray(workerRes.files) ? workerRes.files : [];
+
     if (o.open === true || o.open === "true") {
       const target = files.find((f) => f.endsWith(".html")) || files[0];
       const openErr = await shell.openPath(target);
@@ -1401,6 +1869,7 @@ export async function generateReportTool(opts = {}) {
     return {
       ok: true,
       action: actionName,
+      taskId: job.taskId,
       title,
       audience,
       files,
@@ -1634,10 +2103,11 @@ export async function memoryTool(opts = {}) {
         return { ok: true, action: actionName, items: memoryDb.listFacts(50), message: "Opened Memory Viewer." };
       }
       if (operation === "remember" || operation === "add" || operation === "save") {
-        const res = memoryDb.saveOrUpdateFact({
+        const res = await memoryDb.saveOrUpdateFactAsync({
           fact: o.text || o.fact || o.target,
           category: o.category || "general",
           importance: o.importance || 4,
+          apiKey: readStoredApiKey(),
         });
         if (res.skipped) throw new Error("Cannot save empty or sensitive info (passwords/OTPs/keys/cards).");
         return {
@@ -1648,15 +2118,18 @@ export async function memoryTool(opts = {}) {
         };
       }
       if (operation === "recall" || operation === "search") {
-        const items = memoryDb.retrieveRelevantMemories(o.query || o.text || o.target || "", Number(o.limit) || 6);
+        const items = await memoryDb.retrieveRelevantMemoriesAsync(o.query || o.text || o.target || "", {
+          limit: Number(o.limit) || 6,
+          apiKey: readStoredApiKey(),
+        });
         return { ok: true, action: actionName, items, message: items.length ? `Found ${items.length} relevant memory item(s).` : "No matching memories found." };
       }
       if (operation === "list") {
         const items = memoryDb.listFacts(Number(o.limit) || 30);
-        return { ok: true, action: actionName, items, message: items.length ? `${items.length} saved memor(ies).` : "No memories saved yet." };
+        return { ok: true, action: actionName, items, vectorStats: memoryDb.getVectorStats(), message: items.length ? `${items.length} saved memor(ies).` : "No memories saved yet." };
       }
       if (operation === "edit" || operation === "update") {
-        const item = memoryDb.updateFact(o.id, { fact: o.text || o.fact, category: o.category, importance: o.importance });
+        const item = memoryDb.updateFact(o.id, { fact: o.text || o.fact, category: o.category, importance: o.importance, apiKey: readStoredApiKey() });
         return { ok: true, action: actionName, item, message: `Updated memory #${item.id}: "${item.fact}"` };
       }
       if (operation === "forget" || operation === "delete") {
@@ -1833,12 +2306,13 @@ export async function openFileOnPcTool(opts = {}) {
       if (fs.existsSync(direct) && fs.statSync(direct).isFile()) targetPath = direct;
     } catch { /* ignore */ }
 
-    // 2. Recursive search across all Windows user folders + OneDrive + project dir
+    // 2. Recursive search across all Windows user folders (including all Desktop & OneDrive variants) + project dir
     if (!targetPath) {
+      const primary = getAllSpecialUserDirs();
       const searchDirs = [
-        getDesktopDir(),
-        getSpecialUserDir("downloads"),
-        getSpecialUserDir("documents"),
+        ...collectSpecialFolderRoots("desktop", { primaryDirs: primary, workspaceDir: __dirname }),
+        ...collectSpecialFolderRoots("downloads", { primaryDirs: primary, workspaceDir: __dirname }),
+        ...collectSpecialFolderRoots("documents", { primaryDirs: primary, workspaceDir: __dirname }),
         getSpecialUserDir("pictures"),
         getSpecialUserDir("videos"),
         getSpecialUserDir("music"),
@@ -1862,15 +2336,11 @@ export async function openFileOnPcTool(opts = {}) {
     if (resolvedRisk.level === "block") {
       return { ok: false, action: actionName, blocked: true, error: `Blocked for safety: ${resolvedRisk.reason}` };
     }
-    if (resolvedRisk.level === "confirm" && opts.confirmed !== true && opts.confirmed !== "true") {
-      return {
-        ok: false,
-        needsConfirmation: true,
-        action: actionName,
-        reason: resolvedRisk.reason,
-        detail: resolvedRisk.detail,
-        error: `CONFIRMATION_REQUIRED: Ask BOSS in voice/chat: "Kya main ye file open karun — ${path.basename(targetPath)} (${resolvedRisk.reason})?" Call again with confirmed=true ONLY after BOSS confirms Yes/Haan/Kar do.`,
-      };
+    if (resolvedRisk.level === "confirm" && opts.__userApproved !== true) {
+      const approved = await requestUserApproval({ tool: "openFile", reason: resolvedRisk.reason, detail: resolvedRisk.detail, target: targetPath });
+      if (!approved) {
+        return { ok: false, action: actionName, denied: true, error: "The user denied opening this file in the approval dialog." };
+      }
     }
 
     // Open with Windows default application
@@ -1918,15 +2388,11 @@ export async function smartExecuteTool(opts = {}) {
   if (riskCommand) {
     const risk = classifyRisk("runCommand", { command: riskCommand });
     if (risk.level === "block") return { ok: false, action: actionName, blocked: true, error: `Blocked for safety: ${risk.reason}` };
-    if (risk.level === "confirm" && opts.confirmed !== true && opts.confirmed !== "true") {
-      return {
-        ok: false,
-        needsConfirmation: true,
-        action: actionName,
-        reason: risk.reason,
-        detail: risk.detail,
-        error: `CONFIRMATION_REQUIRED: Ask BOSS in voice/chat: "Kya main ye karun — ${risk.reason} (${risk.detail})?" Call again with confirmed=true ONLY after BOSS confirms Yes/Haan/Kar do.`,
-      };
+    if (risk.level === "confirm" && opts.__userApproved !== true) {
+      const approved = await requestUserApproval({ tool: "runCommand", reason: risk.reason, detail: risk.detail, target: riskCommand });
+      if (!approved) {
+        return { ok: false, action: actionName, denied: true, error: "The user denied this command in the approval dialog." };
+      }
     }
   }
 
@@ -2449,12 +2915,16 @@ export async function captureScreenTool() {
     if (!desktopCapturer || typeof desktopCapturer.getSources !== "function") {
       throw new Error("Electron desktopCapturer is unavailable.");
     }
-    const primarySize =
-      screen && typeof screen.getPrimaryDisplay === "function"
-        ? screen.getPrimaryDisplay().size
-        : { width: 1280, height: 720 };
-    const thumbW = Math.min(1600, Math.max(1024, primarySize.width || 1280));
-    const thumbH = Math.min(900, Math.max(576, primarySize.height || 720));
+    // Image is produced at PHYSICAL pixel size (DIP size x scaleFactor). At 125% scaling the DIP size
+    // is 1536x864 while the real screen is 1920x1080; sizing the image from DIPs made every
+    // coordinate read from it land 20% short of the target.
+    const disp = screen && typeof screen.getPrimaryDisplay === "function" ? screen.getPrimaryDisplay() : null;
+    const scaleFactor = Number(disp?.scaleFactor) || 1;
+    const dipSize = disp?.size || { width: 1280, height: 720 };
+    const physW = Math.round((dipSize.width || 1280) * scaleFactor);
+    const physH = Math.round((dipSize.height || 720) * scaleFactor);
+    const thumbW = Math.min(1920, physW);
+    const thumbH = Math.round(thumbW * (physH / physW));
     const sources = await desktopCapturer.getSources({
       types: ["screen"],
       thumbnailSize: { width: thumbW, height: thumbH },
@@ -2471,6 +2941,11 @@ export async function captureScreenTool() {
       ok: true,
       action: actionName,
       screenName: src.name || "Primary Display",
+      // Coordinates read from this image are physical pixels: pass them to automateInput as-is.
+      imageWidth: thumbW,
+      imageHeight: thumbH,
+      scaleFactor,
+      coordinateSpace: "physical pixels of the primary display (use directly for click/move x,y)",
       mimeType: "image/jpeg",
       imageBase64: jpegBuf.toString("base64"),
       bytes: jpegBuf.length,
@@ -2482,14 +2957,66 @@ export async function captureScreenTool() {
   }
 }
 
-// Every tool call passes through here: risk check → (optional) user confirmation → execute → activity log.
+// ---- User approval for risky actions ----------------------------------------------------------
+// Only a real user click in a native dialog approves a risky action. Tool arguments written by
+// the model (confirmed=true, __userApproved) are never trusted, and the renderer cannot answer
+// this dialog. Requests are queued so that two dialogs never stack.
+let approvalQueue = Promise.resolve();
+
+function requestUserApproval({ tool, reason = "", detail = "", target = "" } = {}) {
+  const run = async () => {
+    const parent = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0] || null;
+    const options = {
+      type: "warning",
+      buttons: ["Allow once", "Deny"],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+      title: "Delshiv AI - approval needed",
+      message: `Delshiv wants to: ${reason || tool}`,
+      detail: [
+        `Action: ${tool}`,
+        target ? `Target: ${String(target).slice(0, 300)}` : "",
+        detail ? `Details: ${String(detail).slice(0, 500)}` : "",
+        "",
+        "Only you can approve this. Choose Deny if you did not ask for it.",
+      ].filter(Boolean).join("\n"),
+    };
+    try {
+      const res = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+      return res.response === 0;
+    } catch (err) {
+      logBackendError("requestUserApproval", err, { source: "main.js:approval" });
+      return false;
+    }
+  };
+  const next = approvalQueue.then(run, run);
+  approvalQueue = next.then(() => undefined, () => undefined);
+  return next;
+}
+
+// Removes any approval flags a model or renderer tried to pass in.
+function stripApprovalFlags(payload) {
+  const clean = { ...(payload && typeof payload === "object" ? payload : {}) };
+  delete clean.confirmed;
+  delete clean.__userApproved;
+  return clean;
+}
+
+// Every tool call passes through here: risk check → (optional) user approval → execute → activity log.
 async function handleToolOrCommandExecution(payload = {}) {
+  payload = stripApprovalFlags(payload);
   const tool = String(payload.tool || payload.action || "execute_command").trim();
   const userCommand = String(payload.rawText || payload.command || payload.query || payload.target || payload.filePath || "").trim();
   if (userCommand) errorLogger.setLastUserCommand(userCommand);
   const started = Date.now();
   let decision = "auto";
   try {
+    if (remoteConfigManager && !remoteConfigManager.isToolEnabled(tool)) {
+      const msg = `Tool "${tool}" is currently disabled via remote configuration.`;
+      activityLog?.record({ tool, payload, decision: "remote-disabled", ok: false, error: msg, ms: 0 });
+      return { ok: false, blocked: true, action: tool, error: msg };
+    }
     if (pinGuard && pinGuard.needsUnlock() && isSensitiveForPin(tool, payload)) {
       const msg = "PIN lock is active. Unlock with pinLock (operation: 'unlock', pin: '...') first.";
       activityLog?.record({ tool, payload, decision: "pin-locked", ok: false, error: msg, ms: Date.now() - started });
@@ -2503,19 +3030,18 @@ async function handleToolOrCommandExecution(payload = {}) {
       return { ok: false, action: tool, error: err.message, blocked: true, logEntry };
     }
     if (risk.level === "confirm") {
-      if (payload.confirmed === true || payload.confirmed === "true") {
-        decision = "conversational-confirmed";
-      } else {
-        activityLog?.record({ tool, payload, decision: "needs-confirmation", ok: false, error: "Waiting for voice/chat confirmation", ms: Date.now() - started });
+      const approved = await requestUserApproval({ tool, reason: risk.reason, detail: risk.detail, target: userCommand });
+      if (!approved) {
+        activityLog?.record({ tool, payload, decision: "user-denied", ok: false, error: "Denied in approval dialog", ms: Date.now() - started });
         return {
           ok: false,
-          needsConfirmation: true,
+          denied: true,
           action: tool,
-          reason: risk.reason,
-          detail: risk.detail,
-          error: `CONFIRMATION_REQUIRED: Ask BOSS in voice/chat: "Kya main ye karun — ${risk.reason} (${risk.detail})?" Call this tool again with confirmed=true ONLY after BOSS says Yes/Haan/Kar do.`,
+          error: "The user denied this action in the approval dialog. Do not retry it; tell the user it was not run.",
         };
       }
+      decision = "user-approved";
+      payload = { ...payload, __userApproved: true };
     }
     const wrappedExecute = errorLogger.wrapToolCall(
       tool,
@@ -2576,6 +3102,35 @@ async function executeToolRaw(payload = {}) {
     if (tool === "globFiles" || tool === "glob_files") {
       return await globFilesTool({ ...payload, pattern: payload.pattern || target });
     }
+    if (tool === "searchFiles" || tool === "search_files") {
+      return await searchFilesTool({ ...payload, query: payload.query || payload.pattern || target });
+    }
+    if (tool === "movePath" || tool === "move_path") {
+      return await movePathTool(payload);
+    }
+    if (tool === "renamePath" || tool === "rename_path") {
+      return await renamePathTool(payload);
+    }
+    if (tool === "copyPath" || tool === "copy_path") {
+      return await copyPathTool(payload);
+    }
+    if (tool === "revealPath" || tool === "reveal_path") {
+      return await revealPathTool(payload);
+    }
+    if (tool === "backgroundTask" || tool === "background_task" || tool === "backgroundTasks" || tool === "background_tasks") {
+      return await backgroundTaskTool(payload);
+    }
+    if (tool === "manageFile" || tool === "manage_file") {
+      const op = String(payload.operation || "search").toLowerCase().trim();
+      if (op === "move") return await movePathTool(payload);
+      if (op === "rename") return await renamePathTool(payload);
+      if (op === "copy") return await copyPathTool(payload);
+      if (op === "reveal" || op === "explorer") return await revealPathTool(payload);
+      if (op === "open") return await openFileOnPcTool(payload);
+      if (op === "delete") return await deletePathTool(payload);
+      if (op === "mkdir" || op === "create_folder") return await createFolderTool(payload);
+      return await searchFilesTool(payload);
+    }
     if (tool === "webSearch" || tool === "web_search") {
       const tKey = readStoredTavilyKey();
       const q = payload.query || target;
@@ -2613,7 +3168,12 @@ async function executeToolRaw(payload = {}) {
       return await organizeFilesTool(payload);
     }
     if (tool === "searchPastChats" || tool === "search_past_chats") {
-      const items = memoryDb ? memoryDb.searchPastChats(payload.query || target || "", { limit: payload.limit || 10 }) : [];
+      const items = memoryDb
+        ? await memoryDb.searchPastChatsAsync(payload.query || target || "", {
+            limit: payload.limit || 10,
+            apiKey: readStoredApiKey(),
+          })
+        : [];
       return { ok: true, action: "searchPastChats", items, message: items.length ? `Found ${items.length} message(s) from past chats.` : "No past chats found." };
     }
     if (tool === "memory" || tool === "longTermMemory") {
@@ -2651,6 +3211,23 @@ async function executeToolRaw(payload = {}) {
       const res = await sendMediaKey(op);
       return { action: actionLabel, ...res };
     }
+    if (tool === "appUpdate" || tool === "app_update") {
+      if (!appUpdater) return { ok: false, action: actionLabel, error: "Auto-updater is not initialised." };
+      const op = String(payload.operation || target || "status").toLowerCase().trim();
+      if (op === "check") {
+        const r = await appUpdater.checkNow({ manual: true });
+        const st = r.state || appUpdater.getState();
+        return { ok: r.ok !== false, action: actionLabel, state: st, message: `Update status: ${st.status} (current v${st.currentVersion}${st.availableVersion ? `, new v${st.availableVersion}` : ""}).`, error: r.error };
+      }
+      if (op === "install_now" || op === "install") {
+        return { action: actionLabel, ...appUpdater.installNow() };
+      }
+      if (op === "install_later" || op === "later") {
+        return { action: actionLabel, ...appUpdater.installLater() };
+      }
+      const st = appUpdater.getState();
+      return { ok: true, action: actionLabel, state: st, message: `Update status: ${st.status} (current v${st.currentVersion}${st.availableVersion ? `, new v${st.availableVersion}` : ""}); auto-update ${st.enabled ? "ON" : "OFF"}.` };
+    }
     if (tool === "pinLock" || tool === "pin_lock") {
       return await pinLockTool(payload);
     }
@@ -2673,6 +3250,16 @@ async function executeToolRaw(payload = {}) {
     if (tool === "smartExecute" || tool === "smart_execute") {
       return await smartExecuteTool(payload);
     }
+    if (tool === "codingAgent" || tool === "coding_agent" || tool === "autonomousCoding") {
+      const res = await runAutonomousCodingAgent({
+        task: payload.task || payload.prompt || payload.query || target,
+        context: payload.context || "",
+        targetFile: payload.targetFile || payload.file || "",
+        language: payload.language || "javascript",
+        runTests: payload.runTests !== false,
+      });
+      return { action: "codingAgent", ...res };
+    }
     if (tool === "systemHealth" || tool === "system_health") {
       return await systemHealthTool(payload);
     }
@@ -2685,8 +3272,54 @@ async function executeToolRaw(payload = {}) {
     if (tool === "extractTextFromImage" || tool === "ocr") {
       return await extractTextFromImage({ filePath: payload.filePath || payload.path || target, resolvePath: resolveFilePath });
     }
+    if (tool === "analyzeScreen" || tool === "analyze_screen") {
+      const op = String(payload.operation || "describe").toLowerCase().trim();
+      if (op === "live_state" || op === "live" || op === "status") {
+        return await getLiveScreenState({ maxAgeMs: Number(payload.maxAgeMs) || 3000, window: payload.window || null });
+      }
+      if (op === "scan_now" || op === "scan") {
+        return await scanScreenNow({ window: payload.window || null, maxElements: payload.limit || payload.maxElements || 25 });
+      }
+      if (op === "start_live_scan") {
+        return startLiveScreenScan({ intervalMs: payload.intervalMs || 3000 });
+      }
+      if (op === "stop_live_scan") {
+        return stopLiveScreenScan();
+      }
+      if (op === "find_template" || op === "find_on_screen") {
+        return await findOnScreen({
+          templateName: payload.templateName || "",
+          templatePath: payload.templatePath || payload.path || target,
+          window: payload.window || null,
+          threshold: payload.threshold,
+        });
+      }
+      if (op === "find_text" || op === "find_text_on_screen") {
+        return await findTextOnScreen({ text: payload.text || payload.query || target, window: payload.window || null });
+      }
+      if (op === "wait_for_element") {
+        return await waitForElement({
+          templateName: payload.templateName || payload.templatePath || "",
+          text: payload.text || payload.query || target || "",
+          window: payload.window || null,
+          timeout: payload.timeout,
+          threshold: payload.threshold,
+        });
+      }
+      if (op === "find_ui_elements" || op === "elements") {
+        return await findUiElements({ maxElements: payload.limit || payload.maxElements, window: payload.window || null });
+      }
+      if (op === "capture") {
+        const cap = await captureScreen({ window: payload.window || null, region: payload.region, saveToTemp: Boolean(payload.saveToTemp) });
+        if (!cap.saveToTemp) cap.cleanup?.();
+        return { ok: cap.ok, action: "analyzeScreen (capture)", width: cap.width, height: cap.height, origin: cap.origin || null, tempPath: cap.tempPath || null, error: cap.error || null };
+      }
+      return await describeScreen();
+    }
     if (tool === "automateInput" || tool === "automate_input") {
-      return await automateInput(payload);
+      const out = await automateInput(payload);
+      if (out?.ok) scanScreenNow().catch(() => {});
+      return out;
     }
     if (tool === "searchCode" || tool === "search_code") {
       const q = String(payload.query || payload.target || "").trim();
@@ -2726,31 +3359,56 @@ async function executeToolRaw(payload = {}) {
     }
 
     if (tool === "open_app" || tool === "launch_app") {
-      const key = target.toLowerCase().trim();
-      if (!key) {
+      const raw = String(target || "").trim().toLowerCase();
+      if (!raw) {
         throw new Error("Application name is empty.");
       }
-      if (KNOWN_WEB_TARGETS[key] || /^[a-z0-9-]+\.(com|in|org|net|io|ai)$/i.test(key)) {
-        return await openUrlTool({ url: KNOWN_WEB_TARGETS[key] || key });
+      // Explicit website addresses always open in the browser.
+      if (/^[a-z0-9-]+\.(com|in|org|net|io|ai)$/i.test(raw)) {
+        return await openUrlTool({ url: raw });
+      }
+      // 1. Desktop app first: fixed command for well-known apps.
+      const key = normalizeAppTarget(raw);
+      if (!key) {
+        throw new Error(`Could not understand the application name in "${target}".`);
       }
       const rawWinCmd = KNOWN_WINDOWS_APPS[key];
       const winCmd = typeof rawWinCmd === "function" ? rawWinCmd() : rawWinCmd;
       if (winCmd) {
         const cmdRes = await runCommandTool({ command: winCmd, quiet: true });
-        if (!cmdRes.ok) {
-          return cmdRes;
+        if (cmdRes.ok) {
+          return { ok: true, action: actionLabel, via: "desktop", message: `Launched ${key} (desktop app).` };
         }
-        return { ok: true, action: actionLabel, message: `Launched application: ${target}` };
       }
-      // Dynamic fallback for any installed Windows / Microsoft Store app via Start Menu (Get-StartApps)
-      const safeApp = key.replace(/[^a-z0-9 .\-_]/gi, "");
-      if (!safeApp) throw new Error(`Invalid application name: "${target}".`);
-      const startAppsPs = `$a = Get-StartApps | Where-Object { $_.Name -like '*${safeApp}*' } | Select-Object -First 1; if (-not $a) { throw 'Application not found in Start Menu: ${safeApp}' }; Start-Process "shell:AppsFolder\\$($a.AppID)"; Write-Output $a.Name`;
-      const dynRes = await runCommandTool({ command: startAppsPs });
-      if (!dynRes.ok) {
-        return dynRes;
+      // 2. Installed desktop app: Start Menu / Desktop shortcuts, App Paths, then Store apps.
+      // 2a. Shortcuts and App Paths, read directly in Node (fast, no PowerShell).
+      const quick = await findInstalledAppFast(key).catch(() => null);
+      if (quick) {
+        const openErr = await shell.openPath(quick.target); // .lnk opens the shortcut; .exe starts it
+        if (!openErr) {
+          return { ok: true, action: actionLabel, via: "desktop", message: `Launched ${quick.name} (installed desktop app).` };
+        }
       }
-      return { ok: true, action: actionLabel, message: `Launched application: ${dynRes.stdout || target}` };
+      // 2b. Microsoft Store apps (slower: Get-StartApps).
+      const storeRes = await runCommandTool({ command: buildStoreLaunchPs(key), quiet: true, timeoutMs: 20000 });
+      let found = null;
+      try {
+        const line = String(storeRes.stdout || "").split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith("{")).pop();
+        found = line ? JSON.parse(line) : null;
+      } catch { found = null; }
+      if (storeRes.ok && found?.found && found.appId) {
+        const launchRes = await runCommandTool({ command: `Start-Process 'shell:AppsFolder\\${String(found.appId).replace(/'/g, "''")}'`, quiet: true });
+        if (launchRes.ok) {
+          return { ok: true, action: actionLabel, via: "desktop", message: `Launched ${found.name} (Microsoft Store app).` };
+        }
+      }
+      // 3. Not installed: open the web version (known sites, or a web search for the name).
+      if (KNOWN_WEB_TARGETS[key]) {
+        const web = await openUrlTool({ url: KNOWN_WEB_TARGETS[key] });
+        return { ...web, via: "web", message: `${key} is not installed; opened the web version. ${web.message || ""}`.trim() };
+      }
+      const search = await openUrlTool({ url: `https://www.google.com/search?q=${encodeURIComponent(`${key} app download`)}` });
+      return { ...search, via: "web", message: `No installed app named "${key}" was found; opened a web search instead.` };
     }
 
     throw new Error(
@@ -2899,21 +3557,9 @@ function decryptTokenValue(val) {
 function loadAuthSession() {
   try {
     const file = getAuthSessionFilePath();
-    if (!fs.existsSync(file)) {
-      const allowed = readAllowedUsers();
-      if (Array.isArray(allowed) && allowed.length > 0) {
-        const defaultUser = {
-          name: "Mr.Shivam",
-          email: allowed[0],
-          nickname: "CHIEF",
-          avatar: "",
-          authenticated: true,
-        };
-        saveAuthSession(defaultUser);
-        return currentAuthSession;
-      }
-      return null;
-    }
+    // No session file means nobody has signed in with Google yet. Do NOT create a session here:
+    // that previously signed the first allowlisted email in without any Google sign-in.
+    if (!fs.existsSync(file)) return null;
     const rawData = JSON.parse(fs.readFileSync(file, "utf-8"));
     if (!rawData || typeof rawData !== "object") return null;
     const data = {
@@ -3018,7 +3664,9 @@ async function performGoogleOAuthLogin() {
       if (server) {
         try {
           server.close();
-        } catch { }
+        } catch (err) {
+          console.warn("[oauth] local callback server close failed:", err?.message || err);
+        }
         server = null;
       }
       if (activeOAuthAbort === abortPending) {
@@ -3036,7 +3684,9 @@ async function performGoogleOAuthLogin() {
           win.show();
           win.focus();
         }
-      } catch { }
+      } catch (err) {
+        console.warn("[oauth] could not restore app window:", err?.message || err);
+      }
       resolve(result);
     };
 
@@ -3204,7 +3854,25 @@ async function performGoogleOAuthLogin() {
 let clipWatchTimer = null;
 
 if (ipcMain && (!app || gotSingleInstanceLock)) {
-  const isAuthenticated = () => Boolean(currentAuthSession || loadAuthSession());
+  // Authenticated means: a session exists AND it was created by a Google sign-in that passed the
+  // allowlist AND the account is still on the allowlist right now (checked every few seconds).
+  // A revoked account loses its session immediately.
+  let authCheckCache = { at: 0, email: "", ok: false };
+  const AUTH_CHECK_TTL_MS = 5000;
+  const isAuthenticated = () => {
+    const user = currentAuthSession || loadAuthSession();
+    if (!user || !user.email || user.whitelisted !== true) return false;
+    const email = String(user.email).trim().toLowerCase();
+    const now = Date.now();
+    if (authCheckCache.email === email && now - authCheckCache.at < AUTH_CHECK_TTL_MS) return authCheckCache.ok;
+    const ok = isEmailWhitelisted(email);
+    if (!ok) {
+      logBackendError(`auth (revoked: ${email})`, new Error("Account is no longer on the allowlist; session cleared."), { source: "main.js:auth" });
+      clearAuthSession();
+    }
+    authCheckCache = { at: now, email, ok };
+    return ok;
+  };
   const requireAuth = (fn) => async (evt, ...args) => {
     if (!isAuthenticated()) {
       return {
@@ -3221,11 +3889,11 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
   });
 
   ipcMain.handle("get-current-user", () => {
-    const user = currentAuthSession || loadAuthSession();
+    const authed = isAuthenticated();
     return {
       ok: true,
-      authenticated: Boolean(user),
-      user: sanitizeUserForRenderer(user),
+      authenticated: authed,
+      user: authed ? sanitizeUserForRenderer(currentAuthSession) : null,
     };
   });
 
@@ -3234,9 +3902,10 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
     return { ok: true };
   });
 
-  ipcMain.handle("delshiv:get-error-logs", () => errorLogs);
+  ipcMain.handle("delshiv:get-error-logs", () => (isAuthenticated() ? errorLogs : []));
 
   ipcMain.handle("delshiv:clear-error-logs", () => {
+    if (!isAuthenticated()) return { ok: false, unauthorized: true, logs: [] };
     errorLogs.length = 0;
     return { ok: true, logs: [] };
   });
@@ -3259,8 +3928,102 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
     }
   });
 
+  // The Gemini key never leaves the main process. The renderer only learns whether a key exists
+  // and a masked preview; every Gemini request is made here (delshiv:gemini-generate, live-*).
   ipcMain.handle("delshiv:get-api-key", requireAuth(() => {
-    return { ok: true, apiKey: readStoredApiKey() };
+    const key = readStoredApiKey();
+    return {
+      ok: true,
+      hasKey: Boolean(key),
+      masked: key ? `${key.slice(0, 4)}...${key.slice(-4)}` : "",
+    };
+  }));
+
+  const GEMINI_MODEL_RE = /^(models\/)?[a-z0-9][a-z0-9._-]{2,80}$/i;
+  ipcMain.handle("delshiv:gemini-generate", requireAuth(async (_evt, opts = {}) => {
+    const model = String(opts?.model || "").trim();
+    if (!GEMINI_MODEL_RE.test(model)) return { ok: false, status: 0, errorCode: "BAD_MODEL", error: "Invalid model name." };
+    const body = opts?.body && typeof opts.body === "object" ? opts.body : null;
+    if (!body) return { ok: false, status: 0, errorCode: "BAD_BODY", error: "Request body is required." };
+    const key = readStoredApiKey();
+    if (!key) return { ok: false, status: 0, errorCode: "NO_API_KEY", error: "Gemini API Key missing." };
+    const timeoutMs = Math.min(120000, Math.max(3000, Number(opts?.timeoutMs) || 15000));
+    const bareModel = model.replace(/^models\//, "");
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(bareModel)}:generateContent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const rawText = await res.text();
+      return { ok: res.ok, status: res.status, rawText };
+    } catch (err) {
+      const timedOut = err?.name === "TimeoutError" || err?.name === "AbortError";
+      return {
+        ok: false,
+        status: 0,
+        errorCode: timedOut ? "MODEL_TIMEOUT" : "MODEL_FETCH_ERROR",
+        error: timedOut ? `Request timed out after ${timeoutMs}ms` : (err?.message || String(err)),
+      };
+    }
+  }));
+
+  // Gemini Live (voice) socket, relayed through the main process so the key stays here.
+  // The renderer opens a session, sends JSON text frames, and receives events on delshiv:live-event.
+  const liveSessions = new Map();
+  let liveSessionSeq = 0;
+  ipcMain.handle("delshiv:live-open", requireAuth(async (evt) => {
+    const key = readStoredApiKey();
+    if (!key) return { ok: false, error: "Gemini API Key missing." };
+    if (typeof WebSocket !== "function") return { ok: false, error: "WebSocket is not available in the backend runtime." };
+    const id = `live-${++liveSessionSeq}`;
+    const sender = evt.sender;
+    const emit = (payload) => {
+      try {
+        if (!sender.isDestroyed()) sender.send("delshiv:live-event", { id, ...payload });
+      } catch { /* window closed */ }
+    };
+    let sock;
+    try {
+      sock = new WebSocket(
+        `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(key)}`
+      );
+    } catch (err) {
+      return { ok: false, error: err?.message || "WebSocket constructor failed" };
+    }
+    liveSessions.set(id, sock);
+    sock.addEventListener("open", () => emit({ type: "open" }));
+    sock.addEventListener("message", async (e) => {
+      let text = e.data;
+      if (typeof text !== "string") {
+        text = text && typeof text.text === "function" ? await text.text() : Buffer.from(text).toString("utf8");
+      }
+      emit({ type: "message", data: text });
+    });
+    sock.addEventListener("error", (e) => emit({ type: "error", message: String(e?.message || "socket error") }));
+    sock.addEventListener("close", (e) => {
+      liveSessions.delete(id);
+      emit({ type: "close", code: e?.code ?? 1000, reason: String(e?.reason || "") });
+    });
+    return { ok: true, id };
+  }));
+
+  ipcMain.handle("delshiv:live-send", requireAuth((_evt, opts = {}) => {
+    const sock = liveSessions.get(String(opts?.id || ""));
+    if (!sock || sock.readyState !== 1) return { ok: false, error: "Live session is not open." };
+    sock.send(String(opts?.data ?? ""));
+    return { ok: true };
+  }));
+
+  ipcMain.handle("delshiv:live-close", requireAuth((_evt, opts = {}) => {
+    const id = String(opts?.id || "");
+    const sock = liveSessions.get(id);
+    if (sock) {
+      try { sock.close(); } catch { /* already closed */ }
+      liveSessions.delete(id);
+    }
+    return { ok: true };
   }));
 
   ipcMain.handle("delshiv:get-settings", requireAuth(() => {
@@ -3321,6 +4084,78 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
     return await globFilesTool(opts && typeof opts === "object" ? opts : {});
   }));
 
+  ipcMain.handle("delshiv:search-files", requireAuth(async (_evt, opts = {}) => {
+    return await searchFilesTool(opts && typeof opts === "object" ? opts : {});
+  }));
+
+  ipcMain.handle("delshiv:move-path", requireAuth(async (_evt, opts = {}) => {
+    return await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "movePath" });
+  }));
+
+  ipcMain.handle("delshiv:rename-path", requireAuth(async (_evt, opts = {}) => {
+    return await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "renamePath" });
+  }));
+
+  ipcMain.handle("delshiv:copy-path", requireAuth(async (_evt, opts = {}) => {
+    return await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "copyPath" });
+  }));
+
+  ipcMain.handle("delshiv:reveal-path", requireAuth(async (_evt, opts = {}) => {
+    return await revealPathTool(opts && typeof opts === "object" ? opts : {});
+  }));
+
+  ipcMain.handle("delshiv:bg-tasks-list", requireAuth(() => {
+    const pool = getBackgroundPool();
+    return { ok: true, tasks: pool.listTasks({ includeFinished: true }), stats: pool.getStats() };
+  }));
+
+  ipcMain.handle("delshiv:bg-task-run", requireAuth(async (_evt, opts = {}) => {
+    return await backgroundTaskTool(opts && typeof opts === "object" ? opts : {});
+  }));
+
+  ipcMain.handle("delshiv:bg-task-cancel", requireAuth((_evt, opts = {}) => {
+    const safeOpts = typeof opts === "string" ? { taskId: opts } : (opts && typeof opts === "object" ? opts : {});
+    return getBackgroundPool().cancelTask(safeOpts.taskId || safeOpts.id || safeOpts.name || "");
+  }));
+
+  ipcMain.handle("delshiv:bg-task-cancel-all", requireAuth(() => {
+    return getBackgroundPool().cancelAllTasks();
+  }));
+
+  ipcMain.handle("delshiv:upload-analyze", requireAuth(async (_evt, opts = {}) => {
+    try {
+      const safeOpts = opts && typeof opts === "object" ? opts : {};
+      return await getUploadAnalyzer().analyzeUpload({
+        fileName: safeOpts.fileName,
+        filePath: safeOpts.filePath,
+        base64Data: safeOpts.base64Data,
+        mimeType: safeOpts.mimeType,
+      });
+    } catch (err) {
+      logBackendError("delshiv:upload-analyze", err);
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }));
+
+  ipcMain.handle("delshiv:upload-remove", requireAuth(async (_evt, opts = {}) => {
+    const safeOpts = typeof opts === "string" ? { id: opts } : (opts && typeof opts === "object" ? opts : {});
+    return await getUploadAnalyzer().removeUpload(safeOpts.id);
+  }));
+
+  ipcMain.handle("delshiv:upload-list", requireAuth(() => {
+    return { ok: true, uploads: getUploadAnalyzer().listUploads(), sandboxRoot: APP_PATHS.uploadsDir };
+  }));
+
+  ipcMain.handle("delshiv:upload-context", requireAuth((_evt, opts = {}) => {
+    try {
+      const safeOpts = opts && typeof opts === "object" ? opts : {};
+      return getUploadAnalyzer().buildUploadContextForPrompt(safeOpts.uploadIds || [], safeOpts.query || "");
+    } catch (err) {
+      logBackendError("delshiv:upload-context", err);
+      return { ok: false, usedFiles: [], promptContext: "", inlineParts: [], error: err?.message || String(err) };
+    }
+  }));
+
   ipcMain.handle("delshiv:web-search", requireAuth(async (_evt, opts = {}) => {
     return await webSearchTool(opts && typeof opts === "object" ? opts : {});
   }));
@@ -3337,7 +4172,43 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
     return await manageTasksTool(opts && typeof opts === "object" ? opts : {});
   }));
 
-  ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
+  // ---- Live screen sharing (panel in public/index.html, logic in public/live-screen.js) ----
+ipcMain.handle("delshiv:live-screen-sources", requireAuth(async () => {
+  try {
+    const sources = await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 0, height: 0 } });
+    return {
+      ok: true,
+      selected: liveScreenSelection,
+      screens: sources.map((s, i) => ({ index: i, id: s.id, name: String(s.name || `Screen ${i + 1}`).slice(0, 80) })),
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err), screens: [] };
+  }
+}));
+
+ipcMain.handle("delshiv:live-screen-select", requireAuth((_evt, opts = {}) => {
+  const idx = Number(opts?.index);
+  if (!Number.isInteger(idx) || idx < 0 || idx > 15) return { ok: false, error: "Invalid screen index." };
+  liveScreenSelection = idx;
+  return { ok: true, selected: idx };
+}));
+
+ipcMain.handle("delshiv:live-screen-save-frame", requireAuth(async (_evt, opts = {}) => {
+  try {
+    const b64 = String(opts?.imageBase64 || "");
+    if (!b64 || b64.length > 20 * 1024 * 1024) return { ok: false, error: "Frame is missing or too large." };
+    const buf = Buffer.from(b64, "base64");
+    const dir = path.join(path.dirname(APP_PATHS.uploadsDir), "screenshots");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `screen_${new Date().toISOString().replace(/[:.]/g, "-")}.jpg`);
+    fs.writeFileSync(file, buf, { mode: 0o600 });
+    return { ok: true, path: file, bytes: buf.length };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}));
+
+ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
     try {
       if (!clipboard || typeof clipboard.writeText !== "function") {
         throw new Error("Electron clipboard is unavailable.");
@@ -3428,6 +4299,7 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
   try {
     memoryDb = createMemoryDb({
       dbPath: APP_PATHS.memoryDb,
+      getApiKey: () => readStoredApiKey(),
       log: (a, e) => {
         const msg = String(e?.message || e || "");
         if (/cooldown|Retrying in|HTTP 404|HTTP 429|aborted due to timeout|TimeoutError/i.test(msg)) {
@@ -3484,9 +4356,21 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
     if (memoryDb && memoryStore && !fs.existsSync(migrationFlag)) {
       const legacyItems = memoryStore.list();
       if (legacyItems.length > 0) {
-        memoryDb.importLegacyFacts(legacyItems);
+        memoryDb.importLegacyFacts(legacyItems, { apiKey: readStoredApiKey() });
       }
       atomicWriteText(migrationFlag, new Date().toISOString());
+    }
+    // Schedule gentle background vector backfill on startup for any unindexed SQLite memories/summaries/messages
+    if (memoryDb) {
+      const initBackfillTimer = setTimeout(() => {
+        const startupKey = readStoredApiKey();
+        if (startupKey && memoryDb) {
+          void memoryDb.backfillEmbeddings({ apiKey: startupKey, batchSize: 25, maxItems: 200 }).catch((bfErr) => {
+            logBackendError("memory-db [startup-backfill]", bfErr, { source: "memory-db" });
+          });
+        }
+      }, 3500);
+      if (typeof initBackfillTimer.unref === "function") initBackfillTimer.unref();
     }
   } catch (err) {
     logBackendError("memory-migration [init]", err);
@@ -3555,41 +4439,95 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
       return { ok: false, saved: false };
     }
   }));
-  ipcMain.handle("delshiv:memory-retrieve", requireAuth((_evt, opts = {}) => {
+  ipcMain.handle("delshiv:memory-retrieve", requireAuth(async (_evt, opts = {}) => {
     try {
       const safeOpts = opts && typeof opts === "object" ? opts : {};
       if (!memoryDb) return { ok: false, items: [] };
-      return { ok: true, items: memoryDb.retrieveRelevantMemories(safeOpts.query || "", safeOpts.limit || 6) };
+      const items = await memoryDb.retrieveRelevantMemoriesAsync(safeOpts.query || "", {
+        limit: safeOpts.limit || 6,
+        apiKey: readStoredApiKey(),
+      });
+      return { ok: true, items };
     } catch (err) {
       logBackendError("delshiv:memory-retrieve", err);
       return { ok: false, items: [] };
     }
   }));
-  ipcMain.handle("delshiv:chat-search", requireAuth((_evt, opts = {}) => {
+  ipcMain.handle("delshiv:chat-search", requireAuth(async (_evt, opts = {}) => {
     try {
       const safeOpts = opts && typeof opts === "object" ? opts : {};
       if (!memoryDb) return { ok: false, items: [] };
-      return { ok: true, items: memoryDb.searchPastChats(safeOpts.query || "", { excludeSessionId: safeOpts.excludeSessionId || "", limit: safeOpts.limit || 8 }) };
+      const items = await memoryDb.searchPastChatsAsync(safeOpts.query || "", {
+        excludeSessionId: safeOpts.excludeSessionId || "",
+        limit: safeOpts.limit || 8,
+        apiKey: readStoredApiKey(),
+      });
+      return { ok: true, items };
     } catch (err) {
       logBackendError("delshiv:chat-search", err);
       return { ok: false, items: [] };
     }
   }));
+  ipcMain.handle("delshiv:memory-rag-context", requireAuth(async (_evt, opts = {}) => {
+    try {
+      const safeOpts = opts && typeof opts === "object" ? opts : {};
+      if (!memoryDb) return { ok: false, mode: "uninitialised", facts: [], summaries: [], pastChats: [] };
+      return await memoryDb.retrieveRagContext({
+        query: safeOpts.query || "",
+        excludeSessionId: safeOpts.excludeSessionId || "",
+        factLimit: safeOpts.factLimit || 6,
+        summaryLimit: safeOpts.summaryLimit || 3,
+        chatLimit: safeOpts.chatLimit || 6,
+        apiKey: readStoredApiKey(),
+      });
+    } catch (err) {
+      logBackendError("delshiv:memory-rag-context", err);
+      return { ok: false, mode: "error", error: err?.message || String(err), facts: [], summaries: [], pastChats: [] };
+    }
+  }));
+  ipcMain.handle("delshiv:memory-rag-stats", requireAuth(() => {
+    try {
+      if (!memoryDb) return { ok: false, error: "memoryDb not initialised" };
+      return { ok: true, stats: memoryDb.getVectorStats() };
+    } catch (err) {
+      logBackendError("delshiv:memory-rag-stats", err);
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }));
+  ipcMain.handle("delshiv:memory-backfill", requireAuth(async (_evt, opts = {}) => {
+    try {
+      const safeOpts = opts && typeof opts === "object" ? opts : {};
+      if (!memoryDb) return { ok: false, error: "memoryDb not initialised" };
+      return await memoryDb.backfillEmbeddings({
+        apiKey: readStoredApiKey(),
+        batchSize: safeOpts.batchSize || 25,
+        maxItems: safeOpts.maxItems || 200,
+      });
+    } catch (err) {
+      logBackendError("delshiv:memory-backfill", err);
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }));
   ipcMain.handle("delshiv:memory-facts", requireAuth((_evt, opts = {}) => {
     try {
       const safeOpts = opts && typeof opts === "object" ? opts : {};
-      if (!memoryDb) return { ok: false, items: [], audit: [] };
-      return { ok: true, items: memoryDb.listFacts(safeOpts.limit || 100), audit: memoryDb.getAuditLog(20) };
+      if (!memoryDb) return { ok: false, items: [], audit: [], vectorStats: null };
+      return {
+        ok: true,
+        items: memoryDb.listFacts(safeOpts.limit || 100),
+        audit: memoryDb.getAuditLog(25),
+        vectorStats: memoryDb.getVectorStats(),
+      };
     } catch (err) {
       logBackendError("delshiv:memory-facts", err);
-      return { ok: false, error: err?.message || String(err), items: [], audit: [] };
+      return { ok: false, error: err?.message || String(err), items: [], audit: [], vectorStats: null };
     }
   }));
   ipcMain.handle("delshiv:memory-update-fact", requireAuth((_evt, opts = {}) => {
     try {
       const safeOpts = opts && typeof opts === "object" ? opts : {};
       if (!memoryDb) throw new Error("memoryDb not initialised");
-      return { ok: true, item: memoryDb.updateFact(safeOpts.id, safeOpts) };
+      return { ok: true, item: memoryDb.updateFact(safeOpts.id, { ...safeOpts, apiKey: readStoredApiKey() }) };
     } catch (err) {
       logBackendError("delshiv:memory-update-fact", err);
       return { ok: false, error: err?.message || String(err) };
@@ -3646,6 +4584,40 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
       return { ok: false, error: err?.message || String(err) };
     }
   }));
+  ipcMain.handle("delshiv:memory-db-list-sessions", requireAuth((_evt, opts = {}) => {
+    try {
+      const safeOpts = opts && typeof opts === "object" ? opts : {};
+      if (!memoryDb) return { ok: false, sessions: [] };
+      return { ok: true, sessions: memoryDb.listChatSessions(safeOpts.limit || 50) };
+    } catch (err) {
+      logBackendError("delshiv:memory-db-list-sessions", err);
+      return { ok: false, sessions: [], error: err?.message || String(err) };
+    }
+  }));
+  ipcMain.handle("delshiv:memory-db-get-session", requireAuth((_evt, opts = {}) => {
+    try {
+      const safeOpts = opts && typeof opts === "object" ? opts : {};
+      if (!memoryDb) return { ok: false, messages: [] };
+      const sid = String(safeOpts.sessionId || "").trim();
+      if (!sid) return { ok: false, messages: [], error: "sessionId is required" };
+      return { ok: true, sessionId: sid, messages: memoryDb.getSessionMessages(sid) };
+    } catch (err) {
+      logBackendError("delshiv:memory-db-get-session", err);
+      return { ok: false, messages: [], error: err?.message || String(err) };
+    }
+  }));
+  ipcMain.handle("delshiv:memory-db-delete-session", requireAuth((_evt, opts = {}) => {
+    try {
+      const safeOpts = opts && typeof opts === "object" ? opts : {};
+      if (!memoryDb) return { ok: false, error: "memoryDb not initialised" };
+      const sid = String(safeOpts.sessionId || "").trim();
+      if (!sid) return { ok: false, error: "sessionId is required" };
+      return memoryDb.deleteChatSession(sid);
+    } catch (err) {
+      logBackendError("delshiv:memory-db-delete-session", err);
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }));
   ipcMain.handle("delshiv:pc-knowledge", requireAuth(async (_evt, opts = {}) => {
     try {
       const safeOpts = opts && typeof opts === "object" ? opts : {};
@@ -3663,7 +4635,13 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
       if (safeOpts.text) errorLogger.setLastUserCommand(safeOpts.text);
       const snapshot = pcKnowledge ? pcKnowledge.getSnapshot() : {};
       const cleaned = cleanCommandText(safeOpts.text, snapshot);
-      const activeWindow = pcKnowledge ? await pcKnowledge.getActiveWindow() : "";
+      // Active-window lookup is a PowerShell call (~1-2 s): wait at most 600 ms, use "" otherwise.
+      const activeWindow = pcKnowledge
+        ? await Promise.race([
+            pcKnowledge.getActiveWindow().catch(() => ""),
+            new Promise((resolve) => setTimeout(() => resolve(""), 600)),
+          ])
+        : "";
       const clip = (() => { try { return clipboard.readText(); } catch { return ""; } })();
       const parsed = await parseCommandIntent({
         cleanedText: cleaned.cleanedText,
@@ -3699,6 +4677,7 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
   ipcMain.handle("delshiv:read-gmail", requireAuth(async (_evt, opts = {}) => await readGmailTool(opts && typeof opts === "object" ? opts : {})));
   ipcMain.handle("delshiv:open-file", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "openFile" })));
   ipcMain.handle("delshiv:smart-execute", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "smartExecute" })));
+  ipcMain.handle("delshiv:coding-agent", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "codingAgent" })));
   ipcMain.handle("delshiv:system-health", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "systemHealth" })));
   ipcMain.handle("delshiv:network-tools", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "networkTools" })));
   ipcMain.handle("delshiv:rule-engine", requireAuth(async (_evt, opts = {}) => await ruleEngineTool(opts && typeof opts === "object" ? opts : {})));
@@ -3843,6 +4822,19 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
       return { ok: false, error: err?.message || String(err) };
     }
   }));
+  ipcMain.handle("delshiv:get-cloudcode-key-status", requireAuth(() => {
+    const k = readStoredCloudCodeKey();
+    return { ok: true, configured: Boolean(k), masked: k ? `${k.slice(0, 8)}...${k.slice(-4)}` : "" };
+  }));
+  ipcMain.handle("delshiv:save-cloudcode-key", requireAuth((_evt, key) => {
+    try {
+      const ok = saveStoredCloudCodeKey(key);
+      return ok ? { ok: true, masked: `${String(key).trim().slice(0, 8)}...${String(key).trim().slice(-4)}` } : { ok: false, error: "Invalid Cloud Code / Anthropic API key." };
+    } catch (err) {
+      logBackendError("delshiv:save-cloudcode-key", err);
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }));
   ipcMain.handle("delshiv:fetch-page", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "fetch_page" })));
   ipcMain.handle("delshiv:youtube-transcript", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "youtube_transcript" })));
   ipcMain.handle("delshiv:save-api-key", requireAuth((_evt, key) => {
@@ -3851,6 +4843,11 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
       if (!ok) {
         return { ok: false, error: "Failed to validate or save GEMINI_API_KEY." };
       }
+      if (memoryDb) {
+        void memoryDb.backfillEmbeddings({ apiKey: readStoredApiKey(), batchSize: 25, maxItems: 200 }).catch((bfErr) => {
+          logBackendError("memory-db [api-key-backfill]", bfErr, { source: "memory-db" });
+        });
+      }
       return { ok: true };
     } catch (err) {
       logBackendError("delshiv:save-api-key", err);
@@ -3858,17 +4855,61 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
     }
   }));
 
-  ipcMain.handle("delshiv:set-auto-start", requireAuth((_evt, enabled) => {
+  ipcMain.handle("delshiv:get-remote-config", requireAuth(() => {
+    const mgr = initRemoteConfig();
+    return { ok: true, ...mgr.getState() };
+  }));
+
+  ipcMain.handle("delshiv:refresh-remote-config", requireAuth(async () => {
+    const mgr = initRemoteConfig();
+    return await mgr.refresh();
+  }));
+
+  ipcMain.handle("delshiv:updater-get-state", requireAuth(() => {
+    return { ok: true, state: appUpdater ? appUpdater.getState() : { status: "idle", currentVersion: app?.getVersion?.() || "", enabled: readAutoUpdateEnabled() } };
+  }));
+
+  ipcMain.handle("delshiv:updater-check", requireAuth(async () => {
     try {
-      if (!app || typeof app.setLoginItemSettings !== "function") {
-        throw new Error("app.setLoginItemSettings is not supported in this environment.");
-      }
-      app.setLoginItemSettings({ openAtLogin: Boolean(enabled), name: "Delshiv AI" });
-      return { ok: true, openAtLogin: Boolean(enabled) };
+      if (!appUpdater) return { ok: false, error: "Auto-updater is not initialised." };
+      const r = await appUpdater.checkNow({ manual: true });
+      return { ok: r.ok !== false, ...r };
     } catch (err) {
-      logBackendError("delshiv:set-auto-start", err);
+      logBackendError("delshiv:updater-check", err, { source: "updater" });
       return { ok: false, error: err?.message || String(err) };
     }
+  }));
+
+  ipcMain.handle("delshiv:updater-set-enabled", requireAuth((_evt, _enabled) => {
+    try {
+      const on = true;
+      const existing = readJsonSafe(APP_PATHS.settings, null) || {};
+      atomicWriteJson(APP_PATHS.settings, {
+        ...existing,
+        _schemaVersion: CURRENT_SCHEMA_VERSION,
+        updatedAt: new Date().toISOString(),
+        prefs: { ...(existing.prefs || {}), autoUpdate: on },
+      });
+      const st = appUpdater ? appUpdater.setEnabled(on) : null;
+      return { ok: true, enabled: on, state: st };
+    } catch (err) {
+      logBackendError("delshiv:updater-set-enabled", err, { source: "updater" });
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }));
+
+  ipcMain.handle("delshiv:updater-install", requireAuth((_evt, choice) => {
+    try {
+      if (!appUpdater) return { ok: false, error: "Auto-updater is not initialised." };
+      return String(choice) === "now" ? appUpdater.installNow() : appUpdater.installLater();
+    } catch (err) {
+      logBackendError("delshiv:updater-install", err, { source: "updater" });
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }));
+
+  ipcMain.handle("delshiv:set-auto-start", requireAuth((_evt, _enabled) => {
+    return ensureAutoStartEnabled();
   }));
 
   ipcMain.handle("delshiv:fetch-live-news", requireAuth(async (_evt, opts = {}) => {
@@ -3901,14 +4942,71 @@ if (app && gotSingleInstanceLock) {
   app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
   app.whenReady()
     .then(() => {
-      runAppMigrations({
+      const curVer = typeof app.getVersion === "function" ? app.getVersion() : "1.0.0";
+      const health = beginStartupHealthCheck({ guardFile: APP_PATHS.updateGuard, currentVersion: curVer });
+      if (health.rollbackNeeded) {
+        writeUpdateFailureReport({
+          paths: APP_PATHS,
+          title: `Startup Crash Loop Detected (${health.failures} failed starts on v${curVer})`,
+          error: new Error(`App failed to reach healthy state ${health.failures} consecutive times after update to v${curVer}.`),
+          details: health,
+          reportError: (a, e) => logBackendError(a, e, { source: "updater:health" }),
+        });
+        if (dialog && typeof dialog.showMessageBoxSync === "function") {
+          const prevLabel = health.previousVersion ? `v${health.previousVersion}` : "previous version";
+          const choice = dialog.showMessageBoxSync({
+            type: "error",
+            buttons: [`Purane Version (${prevLabel}) Par Wapas Jayein`, "Continue Anyway"],
+            defaultId: 0,
+            cancelId: 1,
+            title: "Delshiv AI — Update Rollback Protection",
+            message: `Naya update (v${curVer}) lagatar ${health.failures} baar start hote hi crash ho gaya hai.`,
+            detail: `Aapka AppData backup safe hai. Purane safe version (${prevLabel}) par wapas jane ke liye "Purane Version Par Wapas Jayein" dabayein.`,
+          });
+          if (choice === 0) {
+            if (health.backupDir) restoreAppDataFromBackup(health.backupDir, APP_PATHS);
+            if (health.rollbackUrl && shell?.openExternal) void shell.openExternal(health.rollbackUrl);
+          }
+        }
+      }
+
+      const migRes = runAppMigrations({
         paths: APP_PATHS,
         secretsStore: getSecretsStore(),
-        appVersion: typeof app.getVersion === "function" ? app.getVersion() : "4.0.0",
+        appVersion: curVer,
         onError: (a, e) => logBackendError(a, e, { source: "migrations" }),
       });
+      if (migRes && migRes.ok === false) {
+        writeUpdateFailureReport({
+          paths: APP_PATHS,
+          title: "Data Migration Failed (Restored from Backup)",
+          error: new Error(migRes.error || "Unknown migration error"),
+          details: migRes,
+          reportError: (a, e) => logBackendError(a, e, { source: "migrations" }),
+        });
+      }
+
       loadAuthSession();
       createWindow();
+      initAppUpdater();
+      const autoStartRes = ensureAutoStartEnabled();
+      if (!autoStartRes.ok) {
+        logBackendError("app.whenReady [autoStart]", new Error(autoStartRes.error || "Auto-start failed"));
+      }
+      void initRemoteConfig().refresh();
+      startLiveScreenScan({ intervalMs: 3000 });
+
+      if (health.rollbackNeeded) {
+        setTimeout(() => {
+          sendToRenderer("delshiv:update-status", {
+            state: "rollback_needed",
+            currentVersion: curVer,
+            previousVersion: health.previousVersion,
+            rollbackUrl: health.rollbackUrl,
+            message: `Update v${curVer} bar-bar crash ho raha hai. Purane version (${health.previousVersion || "previous"}) par rollback karne ki salah hai.`,
+          });
+        }, 2500);
+      }
     })
     .catch((err) => logBackendError("app.whenReady", err));
 
@@ -3920,6 +5018,7 @@ if (app && gotSingleInstanceLock) {
     quitting = true;
     event.preventDefault();
     try {
+      stopLiveScreenScan();
       if (clipWatchTimer) {
         clearInterval(clipWatchTimer);
         clipWatchTimer = null;
@@ -3930,6 +5029,7 @@ if (app && gotSingleInstanceLock) {
       try { scheduler?.stop(); } catch { /* ignore */ }
       try { focusManager?.shutdown(); } catch { /* ignore */ }
       try { behavior?.flush(); } catch { /* ignore */ }
+      try { await backgroundPool?.shutdown(); } catch { /* ignore */ }
       if (memoryDb && activeSessionId) {
         await Promise.race([
           memoryDb.summarizeSession({ sessionId: activeSessionId, apiKey: readStoredApiKey() }).catch((e) => logBackendError("before-quit:summarize", e)),
@@ -3940,6 +5040,7 @@ if (app && gotSingleInstanceLock) {
     } catch (err) {
       logBackendError("before-quit", err);
     } finally {
+      try { appUpdater?.stop(); appUpdater?.finalizeOnQuit(); } catch (e) { logBackendError("before-quit:updater", e, { source: "updater" }); }
       app.exit(0);
     }
   });
