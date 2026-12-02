@@ -18,6 +18,7 @@ import {
   normalizeVector,
   serializeVector,
 } from "./src/memory/vectorStore.js";
+import { buildBm25Index } from "./src/memory/bm25.js";
 
 const VALID_CATEGORIES = new Set(["preference", "project", "person", "routine", "decision", "task", "general"]);
 
@@ -950,6 +951,9 @@ Assistant: ${safeAssistant}`;
     }
 
     let anyVectorCompared = false;
+    const bm25 = buildBm25Index(
+      allFacts.map((row) => ({ id: row.id, text: `${row.fact} ${row.category}` }))
+    ).score(qClean);
     const scored = allFacts.map((row) => {
       const vecEntry = vectorIndex.get(`fact:${row.id}`);
       let semanticSim = null;
@@ -957,7 +961,9 @@ Assistant: ${safeAssistant}`;
         semanticSim = cosineSimilarity(queryVec, vecEntry.vector);
         anyVectorCompared = true;
       }
-      const lexicalScore = computeLexicalScore(qToks, `${row.fact} ${row.category}`, qClean);
+      const lexicalScore = bm25.has(row.id)
+        ? bm25.get(row.id)
+        : computeLexicalScore(qToks, `${row.fact} ${row.category}`, qClean);
       const temporalScore = computeTemporalDecay({
         timestampIso: row.last_accessed_at || row.updated_at,
         tier: "fact",
