@@ -653,6 +653,56 @@
       display: flex;
     }
 
+    .mod-timeline {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 2px 0 4px;
+    }
+    .mod-timeline:empty { display: none; }
+    .mod-tl-row {
+      display: grid;
+      grid-template-columns: 14px 1fr auto;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      color: #cbd5e1;
+    }
+    .mod-tl-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #10b981;
+      box-shadow: 0 0 6px rgba(16, 185, 129, .6);
+      justify-self: center;
+    }
+    .mod-tl-row.pending .mod-tl-dot {
+      background: #06b6d4;
+      box-shadow: 0 0 8px rgba(6, 182, 212, .8);
+      animation: modTlPulse 1s ease-in-out infinite;
+    }
+    .mod-tl-row.failed .mod-tl-dot {
+      background: #fb7185;
+      box-shadow: 0 0 6px rgba(251, 113, 133, .7);
+    }
+    .mod-tl-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mod-tl-ms { font-family: ui-monospace, Consolas, monospace; color: #94a3b8; font-size: 10.5px; }
+    @keyframes modTlPulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: .45; transform: scale(.8); }
+    }
+    .mod-copy-row { display: flex; justify-content: flex-end; margin-top: 4px; }
+    .mod-copy {
+      font-size: 10.5px;
+      padding: 3px 9px;
+      border-radius: 6px;
+      border: 1px solid rgba(6, 182, 212, .45);
+      background: rgba(6, 182, 212, .08);
+      color: #67e8f9;
+      cursor: pointer;
+    }
+    .mod-copy:hover { background: rgba(6, 182, 212, .18); }
+
     .mod-sec-label {
       font-size: 9.5px;
       font-weight: 800;
@@ -5031,15 +5081,34 @@
         </div>
         <div class="mod-status-body">
           <div>
+            <div class="mod-sec-label">STEP TIMELINE</div>
+            <div class="mod-timeline"></div>
+          </div>
+          <div>
             <div class="mod-sec-label">INPUT PAYLOAD</div>
             <pre class="mod-code-box mod-input-box">{}</pre>
           </div>
           <div>
             <div class="mod-sec-label out">RESPONSE OUTPUT</div>
             <pre class="mod-code-box mod-output-box">Running…</pre>
+            <div class="mod-copy-row"><button type="button" class="mod-copy">Copy output</button></div>
           </div>
         </div>
       `;
+      const copyBtn = el.querySelector(".mod-copy");
+      if (copyBtn) {
+        copyBtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          const text = el.querySelector(".mod-output-box")?.textContent || "";
+          try {
+            await navigator.clipboard.writeText(text);
+            copyBtn.textContent = "Copied";
+          } catch {
+            copyBtn.textContent = "Copy failed";
+          }
+          setTimeout(() => { copyBtn.textContent = "Copy output"; }, 1500);
+        });
+      }
       const head = el.querySelector(".mod-status-head");
       const toggleExpand = () => {
         const exp = el.classList.toggle("expanded");
@@ -5092,8 +5161,29 @@
 
       const durEl = el.querySelector(".mod-dur");
       if (durEl) {
-        const secs = Math.max(0.1, totalMs / 1000).toFixed(1);
+        const liveMs = isRunning && entry.startedAt ? performance.now() - entry.startedAt : 0;
+        const secs = Math.max(0.1, (totalMs + liveMs) / 1000).toFixed(1);
         durEl.textContent = `>_ ${secs}s`;
+      }
+
+      const timelineEl = el.querySelector(".mod-timeline");
+      if (timelineEl) {
+        timelineEl.replaceChildren(...allSteps.map((s, i) => {
+          const row = document.createElement("div");
+          row.className = "mod-tl-row" + (s.pending ? " pending" : (s.ok ? "" : " failed"));
+          const dot = document.createElement("span");
+          dot.className = "mod-tl-dot";
+          const name = document.createElement("span");
+          name.className = "mod-tl-name";
+          name.textContent = `${i + 1}. ${s.module || "agent_task"}`;
+          const ms = document.createElement("span");
+          ms.className = "mod-tl-ms";
+          ms.textContent = s.pending
+            ? (entry.startedAt ? `${((performance.now() - entry.startedAt) / 1000).toFixed(1)}s` : "running")
+            : `${((s.ms || 0) / 1000).toFixed(2)}s`;
+          row.append(dot, name, ms);
+          return row;
+        }));
       }
 
       const inBox = el.querySelector(".mod-input-box");
@@ -5120,6 +5210,23 @@
     function beginToolStatusStep(intent) {
       const mod = String(intent?.tool || "agent_task");
       const entry = ensureTurnStatusCard(mod);
+      entry.startedAt = performance.now();
+      if (entry.liveTimer) clearInterval(entry.liveTimer);
+      // Live ticker: keeps the duration and the running step's clock moving while the tool works.
+      entry.liveTimer = setInterval(() => {
+        if (!entry.el || !entry.el.isConnected) {
+          clearInterval(entry.liveTimer);
+          entry.liveTimer = null;
+          return;
+        }
+        refreshTurnStatusCardDom(entry, {
+          module: mod,
+          input: sanitizeInputPayloadForDisplay(intent),
+          output: "Executing…",
+          ok: true,
+          pending: true,
+        });
+      }, 500);
       refreshTurnStatusCardDom(entry, {
         module: mod,
         input: sanitizeInputPayloadForDisplay(intent),
@@ -5134,13 +5241,20 @@
       const mod = String(intent?.tool || res?.action || "agent_task").split(/\s*\(/)[0].trim() || "agent_task";
       const entry = ensureTurnStatusCard(mod);
       const isOk = Boolean(res && res.ok);
-      entry.totalMs += Math.max(40, Number(elapsedMs) || 100);
+      const stepMs = Math.max(40, Number(elapsedMs) || 100);
+      entry.totalMs += stepMs;
+      entry.startedAt = null;
+      if (entry.liveTimer) {
+        clearInterval(entry.liveTimer);
+        entry.liveTimer = null;
+      }
       entry.steps.push({
         module: mod,
         input: sanitizeInputPayloadForDisplay(intent),
         output: formatToolOutputText(intent, res),
         ok: isOk,
         pending: false,
+        ms: stepMs,
       });
       refreshTurnStatusCardDom(entry, null);
       chat.scrollTop = chat.scrollHeight;
