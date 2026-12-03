@@ -5159,11 +5159,10 @@ if (app && gotSingleInstanceLock) {
   });
 
   app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
-  // Expose Delshiv's own window to Windows UI Automation, so its buttons and fields can be found
-  // by name (Chromium apps stay hidden from UIA until accessibility is switched on).
-  try { app.setAccessibilitySupportEnabled(true); } catch (err) { logBackendError("setAccessibilitySupportEnabled", err); }
   app.whenReady()
     .then(() => {
+      // Expose Delshiv's own window to Windows UI Automation. Must be called after app is ready.
+      try { app.setAccessibilitySupportEnabled(true); } catch (err) { logBackendError("setAccessibilitySupportEnabled", err); }
       const curVer = typeof app.getVersion === "function" ? app.getVersion() : "1.0.0";
       const health = beginStartupHealthCheck({ guardFile: APP_PATHS.updateGuard, currentVersion: curVer });
       if (health.rollbackNeeded) {
