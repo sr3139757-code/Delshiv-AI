@@ -44,6 +44,7 @@ import { buildStoreLaunchPs, findInstalledAppFast, normalizeAppTarget } from "./
 import { createMemoryDb } from "./memory-db.js";
 import { runAutonomousCodingAgent, validateCodeSyntax, CLAUDE_MODELS } from "./src/coding/codingAgent.js";
 import { excelTool } from "./src/tools/excelTool.js";
+import { ensureDebugChrome, browserElements, browserClick, browserType } from "./src/browser/cdpBrowser.js";
 import errorLogger from "./src/healing/errorLogger.js";
 import { APP_PATHS, CURRENT_SCHEMA_VERSION, REMOTE_CONFIG_URL, getUserDataDir as getConfigUserDataDir } from "./src/config/appConfig.js";
 import { createRemoteConfigManager } from "./src/config/remoteConfig.js";
@@ -3281,6 +3282,15 @@ async function executeToolRaw(payload = {}) {
       if (op === "mkdir" || op === "create_folder") return await createFolderTool(payload);
       return await searchFilesTool(payload);
     }
+    if (tool === "browserElements" || tool === "browser_elements" || tool === "browserClick" || tool === "browser_click" || tool === "browserType" || tool === "browser_type") {
+      // Browser control through Chrome's debug port: reads real page elements by number.
+      const started = await ensureDebugChrome();
+      if (!started.ok) return { ok: false, action: tool, error: started.error };
+      const bTool = tool.replace(/_/g, "").toLowerCase();
+      if (bTool === "browserelements") return { ...(await browserElements({ pageId: payload.pageId || "", max: payload.max })), action: "browserElements" };
+      if (bTool === "browserclick") return { ...(await browserClick({ pageId: payload.pageId || "", n: payload.n })), action: "browserClick" };
+      return { ...(await browserType({ pageId: payload.pageId || "", n: payload.n, text: payload.text || "", pressEnter: Boolean(payload.pressEnter) })), action: "browserType" };
+    }
     if (tool === "webSearch" || tool === "web_search") {
       const tKey = readStoredTavilyKey();
       const q = payload.query || target;
@@ -5142,6 +5152,9 @@ if (app && gotSingleInstanceLock) {
   });
 
   app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+  // Expose Delshiv's own window to Windows UI Automation, so its buttons and fields can be found
+  // by name (Chromium apps stay hidden from UIA until accessibility is switched on).
+  try { app.setAccessibilitySupportEnabled(true); } catch (err) { logBackendError("setAccessibilitySupportEnabled", err); }
   app.whenReady()
     .then(() => {
       const curVer = typeof app.getVersion === "function" ? app.getVersion() : "1.0.0";

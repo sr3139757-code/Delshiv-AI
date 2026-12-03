@@ -5823,6 +5823,40 @@
         }
       },
       {
+        name: "browserElements",
+        description: "Lists the visible clickable and typeable elements (links, buttons, inputs, selects) of the page open in the debug Chrome browser, each with a number n, its text and its position. Call this first on any web page, then use browserClick or browserType with the number.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            max: { type: "NUMBER", description: "How many elements to list (default 60)" }
+          }
+        }
+      },
+      {
+        name: "browserClick",
+        description: "Clicks an element on the debug Chrome page by its number n from the latest browserElements list, using a real mouse click.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            n: { type: "NUMBER", description: "Element number from browserElements" }
+          },
+          required: ["n"]
+        }
+      },
+      {
+        name: "browserType",
+        description: "Types text into an input or textarea on the debug Chrome page by its element number n from browserElements. Set pressEnter to true to submit.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            n: { type: "NUMBER", description: "Element number from browserElements" },
+            text: { type: "STRING", description: "Text to type" },
+            pressEnter: { type: "BOOLEAN", description: "Press Enter after typing" }
+          },
+          required: ["n", "text"]
+        }
+      },
+      {
         name: "excelTool",
         description: "Advanced Microsoft Excel Automation Tool. Works directly on an open blank Excel workbook OR opens a workbook. Supports all Excel features & 75+ keyboard shortcuts: write/read cells & 2D ranges, Excel formulas (=SUM, =AVERAGE, =IF, =VLOOKUP, =XLOOKUP, etc.), full formatting (bold, colors, borders, currency/date/percent numberFormat, merge, wrap, autoFit), Excel Tables (create_table), Sort & Filter, Conditional Formatting (data_bars, color_scale, duplicates, rules), Data Validation dropdowns, Charts (column, bar, line, pie, area, scatter), PivotTables, Worksheet management & Freeze Panes, Find & Replace, Save/Export PDF, all-in-one build_sheet, and executing any Excel shortcut (shortcut='Ctrl+T' | 'auto_sum' | 'create_table' | 'autofit_columns' | etc.).",
         parameters: {
