@@ -3477,7 +3477,6 @@ async function executeToolRaw(payload = {}) {
       return await readGmailTool(payload);
     }
     if (tool === "memoryReview" || tool === "memory_review") {
-      // (see indexUserFolders below for how the file index is kept fresh)
       // Lets the user see and remove what is remembered. Read-only except for the explicit remove actions.
       if (!memoryDb) return { ok: false, action: "memoryReview", error: "Memory is not ready yet." };
       const op = String(payload.operation || "list").toLowerCase();
