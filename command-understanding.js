@@ -46,16 +46,16 @@ const UNAMBIGUOUS_TYPOS = {
   youtub: "youtube",
 };
 
+// "wa" was removed: it is a common Urdu/Hindi filler word and was turning ordinary speech into WhatsApp.
 const COMMAND_ONLY_ALIASES = {
   yt: "youtube",
   calc: "calculator",
-  wa: "whatsapp",
 };
 
 const DEFAULT_ALIASES = {
   chrome: ["crome", "krome", "chrom", "google chrome"],
   vscode: ["vs code", "vias code", "visual studio code"],
-  whatsapp: ["watsapp", "whatsap", "whatapp", "wa", "whats app"],
+  whatsapp: ["watsapp", "whatsap", "whatapp", "whats app"],
   spotify: ["spotyfi", "spotifi", "music app"],
   notepad: ["notpad", "note pad", "notepd"],
   calculator: ["calc", "calci", "calculater", "kalkulator"],
@@ -309,7 +309,7 @@ export function cleanCommandText(rawText, snapshot = {}) {
       }
     }
     if (candidates.length) {
-      fuse = new Fuse(candidates, { keys: ["term"], threshold: 0.2, includeScore: true });
+      fuse = new Fuse(candidates, { keys: ["term"], threshold: 0.1, includeScore: true });
     }
   }
 
@@ -328,9 +328,10 @@ export function cleanCommandText(rawText, snapshot = {}) {
       return tok;
     }
 
-    if (fuse && lower.length >= 4) {
+    // Stricter than before: short or ordinary words must not be silently rewritten into file or app names.
+    if (fuse && lower.length >= 5) {
       const hits = fuse.search(lower);
-      if (hits.length && hits[0].score <= 0.16) {
+      if (hits.length && hits[0].score <= 0.1) {
         const best = hits[0].item;
         if (
           Math.abs(best.term.length - lower.length) <= 2 &&
@@ -498,7 +499,9 @@ ${recentHist}
   if (/^(?:how|why|what|when|who|where|kaise|kyun|kya|explain|batao)\b/i.test(lower)) {
     return { ok: true, mode: "offline-heuristic", intent: "chat_reply", tool: "none", parameters: {}, confidence: 0.7, missing_info: "" };
   }
-  if (/\b(open|kholo|khol|launch|start)\b/.test(lower)) {
+  // Only treat it as an open-app request when the sentence starts with the open verb.
+  // Words like "start" inside an ordinary sentence should not launch anything.
+  if (/^(?:please\s+)?(open|kholo|khol|launch|start)\b/.test(lower)) {
     const tgt = normalizeAppTarget(clean);
     return { ok: true, mode: "offline-heuristic", intent: "open_app", tool: "open_app", parameters: { target: tgt }, confidence: tgt ? 0.8 : 0.4, missing_info: tgt ? "" : "Kaunsi app ya file kholni hai?" };
   }
