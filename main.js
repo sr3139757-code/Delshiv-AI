@@ -1302,6 +1302,20 @@ export async function searchFilesTool(opts = {}) {
   const query = String(o.query ?? o.pattern ?? o.target ?? "*").trim() || "*";
   const actionName = `searchFiles (${query.slice(0, 50)})`;
   try {
+    // Fast path: the file index already knows where most files are. Only paths that still exist are returned.
+    if (memoryDb && !o.path && !o.cwd && !o.dir && query !== "*") {
+      const indexed = memoryDb.searchFileIndex(query, 10).filter((r) => fs.existsSync(r.full_path));
+      if (indexed.length) {
+        return {
+          ok: true,
+          action: actionName,
+          source: "file-index",
+          count: indexed.length,
+          items: indexed.map((r) => ({ path: r.full_path, name: r.name, folder: r.folder, sizeBytes: r.size_bytes, modifiedAt: r.modified_at })),
+          message: `Found ${indexed.length} file(s) matching "${query}" from the saved index.`,
+        };
+      }
+    }
     const res = await osSearchFiles({
       ...o,
       query,
