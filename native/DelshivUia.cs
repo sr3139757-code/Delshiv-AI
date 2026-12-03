@@ -13,7 +13,9 @@ using System.Windows.Automation;
 
 internal static class DelshivUia
 {
-    private const int NodeBudget = 1500;
+    // Larger budget so a whole dense window (settings, Explorer, Office) is covered, not just its first few controls.
+    private const int NodeBudget = 6000;
+    private const int MaxElements = 120;
 
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
@@ -28,7 +30,7 @@ internal static class DelshivUia
         try
         {
             SetProcessDPIAware(); // physical coordinates, same as screenshots and the mouse helper
-            int limit = Math.Min(40, Math.Max(1, args.Length > 0 ? int.Parse(args[0], CultureInfo.InvariantCulture) : 25));
+            int limit = Math.Min(MaxElements, Math.Max(1, args.Length > 0 ? int.Parse(args[0], CultureInfo.InvariantCulture) : 25));
             string filter = args.Length > 1 ? args[1] : "";
 
             AutomationElement root = null;
