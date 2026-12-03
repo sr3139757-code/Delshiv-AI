@@ -3188,6 +3188,15 @@ async function handleToolOrCommandExecution(payload = {}) {
     );
     const res = await wrappedExecute();
     activityLog?.record({ tool, payload, decision, ok: Boolean(res?.ok), error: res?.ok ? undefined : res?.error, ms: Date.now() - started });
+    // Remember what actually happened, so later replies can refer to past results. Only real successes, no payload data.
+    if (res?.ok && memoryDb && typeof memoryDb.saveOrUpdateFact === "function" && !/^(readScreen|read_screen|getToolActivity|systemHealth|webSearch|getErrorLogs|searchFiles|globFiles|readFile|read_file|search_files|glob_files)$/i.test(tool)) {
+      try {
+        const what = String(res.message || res.action || tool).replace(/\s+/g, " ").slice(0, 160);
+        memoryDb.saveOrUpdateFact({ fact: `Delshiv ne ${tool} chalaya: ${what}`, category: "action_result", importance: 2 });
+      } catch (memErr) {
+        logBackendError("action-result memory", memErr, { source: "main.js:handleToolOrCommandExecution" });
+      }
+    }
     return res;
   } catch (err) {
     activityLog?.record({ tool, payload, decision, ok: false, error: err?.message || String(err), ms: Date.now() - started });
