@@ -3156,6 +3156,46 @@ function stripApprovalFlags(payload) {
   return clean;
 }
 
+// Keeps the file index fresh: walks Desktop, Documents and Downloads and records names and metadata only.
+// Skips heavy and private folders, and caps the work so it never slows the PC down.
+const INDEX_SKIP_RE = /[\\/](node_modules|\.git|AppData|Stonic Data|\$Recycle\.Bin|dist|build)[\\/]/i;
+let fileIndexTimer = null;
+async function indexUserFolders() {
+  if (!memoryDb || typeof memoryDb.indexFiles !== "function") return { ok: false, error: "memory not ready" };
+  const roots = [getDesktopDir(), path.join(os.homedir(), "OneDrive", "문서"), path.join(os.homedir(), "Downloads")].filter((d) => d && fs.existsSync(d));
+  const batch = [];
+  const MAX = 15000;
+  const walk = async (dir, depth) => {
+    if (depth > 6 || batch.length >= MAX) return;
+    let entries;
+    try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (batch.length >= MAX) return;
+      const full = path.join(dir, e.name);
+      if (INDEX_SKIP_RE.test(full + path.sep)) continue;
+      if (e.isDirectory()) { await walk(full, depth + 1); continue; }
+      if (!e.isFile()) continue;
+      try {
+        const st = await fs.promises.stat(full);
+        batch.push({ fullPath: full, name: e.name, folder: dir, extension: path.extname(e.name), sizeBytes: st.size, modifiedAt: st.mtime.toISOString() });
+      } catch { /* locked or vanished */ }
+    }
+  };
+  for (const r of roots) await walk(r, 0);
+  const res = memoryDb.indexFiles(batch);
+  return { ok: true, indexed: res.indexed, roots: roots.length };
+}
+function startFileIndexing() {
+  const run = () => indexUserFolders().then((r) => {
+    if (!r.ok) logBackendError("indexUserFolders", new Error(r.error || "index failed"), { source: "main.js:indexUserFolders" });
+  }).catch((err) => logBackendError("indexUserFolders", err, { source: "main.js:indexUserFolders" }));
+  setTimeout(run, 20000);
+  if (!fileIndexTimer) {
+    fileIndexTimer = setInterval(run, 30 * 60 * 1000);
+    fileIndexTimer.unref?.();
+  }
+}
+
 // Every tool call passes through here: risk check → (optional) user approval → execute → activity log.
 async function handleToolOrCommandExecution(payload = {}) {
   payload = stripApprovalFlags(payload);
@@ -3437,6 +3477,7 @@ async function executeToolRaw(payload = {}) {
       return await readGmailTool(payload);
     }
     if (tool === "memoryReview" || tool === "memory_review") {
+      // (see indexUserFolders below for how the file index is kept fresh)
       // Lets the user see and remove what is remembered. Read-only except for the explicit remove actions.
       if (!memoryDb) return { ok: false, action: "memoryReview", error: "Memory is not ready yet." };
       const op = String(payload.operation || "list").toLowerCase();
@@ -4553,6 +4594,7 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
   } catch (err) {
     logBackendError("memory-db [init]", err);
   }
+  if (memoryDb) startFileIndexing();
 
   try {
     pcKnowledge = createPcKnowledge({
