@@ -3527,6 +3527,12 @@ async function executeToolRaw(payload = {}) {
 
     if (tool === "open_app" || tool === "launch_app") {
       const raw = String(target || "").trim().toLowerCase();
+      // "Chrome kholo" opens Delshiv's own browser (debug profile), never the PC's everyday Chrome.
+      if (raw === "chrome" || raw === "google chrome" || raw === "chrome browser") {
+        const dbg = await ensureDebugChrome();
+        if (!dbg.ok) return { ok: false, action: "open_app (chrome)", error: dbg.error };
+        return { ok: true, action: "open_app (chrome)", message: dbg.started ? "Delshiv ka apna Chrome browser khol diya gaya hai." : "Delshiv ka apna Chrome browser pehle se khula hai." };
+      }
       if (!raw) {
         throw new Error("Application name is empty.");
       }
