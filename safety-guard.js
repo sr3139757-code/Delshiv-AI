@@ -331,14 +331,6 @@ export function classifyRisk(tool, payload = {}) {
     return { level: "confirm", reason: "Send external email/message", detail: clip(p.to || p.recipient || p.subject || "(message)") };
   }
 
-  // Browser actions on a real page: pressing Enter can submit forms or send messages, and clicks can buy or delete things.
-  if (/^(browserClick|browser_click)$/i.test(t)) {
-    return { level: "confirm", reason: "Click a button or link on a web page", detail: clip(`element ${p.n ?? "?"}`) };
-  }
-  if (/^(browserType|browser_type)$/i.test(t) && p.pressEnter) {
-    return { level: "confirm", reason: "Type into a web page and press Enter (may submit or send)", detail: clip(String(p.text || "").slice(0, 80)) };
-  }
-
   return { level: "safe" };
 }
 
