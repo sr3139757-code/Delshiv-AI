@@ -45,6 +45,7 @@ import { createMemoryDb } from "./memory-db.js";
 import { runAutonomousCodingAgent, validateCodeSyntax, CLAUDE_MODELS } from "./src/coding/codingAgent.js";
 import { excelTool } from "./src/tools/excelTool.js";
 import { ensureDebugChrome, browserElements, browserClick, browserType } from "./src/browser/cdpBrowser.js";
+import { sendEmailTool } from "./gmail-tool.js";
 import errorLogger from "./src/healing/errorLogger.js";
 import { APP_PATHS, CURRENT_SCHEMA_VERSION, REMOTE_CONFIG_URL, getUserDataDir as getConfigUserDataDir } from "./src/config/appConfig.js";
 import { createRemoteConfigManager } from "./src/config/remoteConfig.js";
@@ -3420,6 +3421,15 @@ async function executeToolRaw(payload = {}) {
     }
     if (tool === "readGmail" || tool === "read_gmail" || tool === "gmail") {
       return await readGmailTool(payload);
+    }
+    if (tool === "sendEmail" || tool === "send_email") {
+      // Draft first: without an explicit confirmed=true (set only after the user confirms in conversation), nothing is sent.
+      const draft = { to: String(payload.to || "").trim(), subject: String(payload.subject || ""), body: String(payload.body || "") };
+      if (payload.confirmed !== true) {
+        return { ok: true, action: "sendEmail (draft)", needsConfirmation: true, draft, message: `Ye email ${draft.to} ko bheji jayegi. Kya main bhej doon?` };
+      }
+      const accessToken = await getValidGmailAccessToken(false);
+      return { action: "sendEmail", ...(await sendEmailTool({ ...draft, accessToken })) };
     }
     if (tool === "openFile" || tool === "open_file") {
       return await openFileOnPcTool(payload);

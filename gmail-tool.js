@@ -4,6 +4,41 @@ import { decodeHtmlEntities } from "./shared-utils.js";
 
 const BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
 
+// Builds a plain-text RFC 2822 message and base64url-encodes it for the Gmail send API.
+export function buildEmailRaw({ to, subject = "", body = "" } = {}) {
+  const cleanTo = String(to || "").trim();
+  if (!/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(cleanTo)) {
+    throw new Error(`Invalid recipient email address: "${cleanTo}".`);
+  }
+  const safeSubject = String(subject || "").replace(/[\r\n]+/g, " ").trim();
+  const encodedSubject = `=?UTF-8?B?${Buffer.from(safeSubject, "utf-8").toString("base64")}?=`;
+  const message = [
+    `To: ${cleanTo}`,
+    `Subject: ${encodedSubject}`,
+    "MIME-Version: 1.0",
+    "Content-Type: text/plain; charset=UTF-8",
+    "Content-Transfer-Encoding: 8bit",
+    "",
+    String(body || ""),
+  ].join("\r\n");
+  return Buffer.from(message, "utf-8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+// Sends a prepared email with the user's Gmail token. Only called after the user confirms in conversation.
+export async function sendEmailTool({ to, subject = "", body = "", accessToken = "" } = {}) {
+  if (!accessToken) return { ok: false, error: "Gmail access token is missing. Connect Google login first." };
+  const raw = buildEmailRaw({ to, subject, body });
+  const res = await fetch(`${BASE}/messages/send`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify({ raw }),
+    signal: AbortSignal.timeout(15000),
+  });
+  const text = await res.text();
+  if (!res.ok) return { ok: false, status: res.status, error: `Gmail send failed (HTTP ${res.status}): ${text.slice(0, 200)}` };
+  return { ok: true, to, subject, message: `Email bhej diya gaya: ${to}.` };
+}
+
 function decodeBase64Url(data) {
   if (!data) return "";
   const norm = String(data).replace(/-/g, "+").replace(/_/g, "/");
