@@ -1,7 +1,7 @@
 {
   "name": "delshiv-ai",
-  "version": "1.0.0",
-  "description": "Delshiv AI — Futuristic Command Center UI Design by Mr. Shivam",
+  "version": "1.0.1",
+  "description": "Delshiv AI â€” Futuristic Command Center UI Design by Mr. Shivam",
   "type": "module",
   "main": "main.js",
   "scripts": {
