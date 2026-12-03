@@ -7867,7 +7867,7 @@
             excludeSessionId: currentSessionId,
             factLimit: 6,
             summaryLimit: asksHistory ? 3 : 0,
-            chatLimit: asksHistory ? 5 : 0,
+            chatLimit: asksHistory ? 5 : 2,
           }).then((rag) => {
             if (rag?.ok) {
               retrievedMemoriesText = rag.memoriesPromptBlock || "";
@@ -7924,7 +7924,7 @@
             excludeSessionId: currentSessionId,
             factLimit: 6,
             summaryLimit: asksHistory ? 3 : 0,
-            chatLimit: asksHistory ? 8 : 0,
+            chatLimit: asksHistory ? 8 : 3,
           });
           if (rag?.ok) {
             turnMemoriesText = rag.memoriesPromptBlock || "";
