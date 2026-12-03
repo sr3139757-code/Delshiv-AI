@@ -224,6 +224,19 @@ export function createMemoryDb({
       last_accessed_at TEXT
     );
 
+    -- Index of the user's own files: names, folders, types and dates only. File contents are never stored here.
+    CREATE TABLE IF NOT EXISTS file_index (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      full_path TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      folder TEXT NOT NULL,
+      extension TEXT NOT NULL DEFAULT '',
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      modified_at TEXT NOT NULL,
+      indexed_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_file_index_name ON file_index(name);
+
     CREATE TABLE IF NOT EXISTS memory_vectors (
       source_type TEXT NOT NULL,
       source_id INTEGER NOT NULL,
@@ -1383,6 +1396,52 @@ Assistant: ${safeAssistant}`;
     }
   }
 
+  // File index: remembers where the user's files are. Stores names and metadata only, never contents.
+  const upsertFileIndexStmt = db.prepare(`
+    INSERT INTO file_index (full_path, name, folder, extension, size_bytes, modified_at, indexed_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(full_path) DO UPDATE SET size_bytes = excluded.size_bytes, modified_at = excluded.modified_at, indexed_at = excluded.indexed_at
+  `);
+
+  function indexFiles(entries = []) {
+    ensureOpen();
+    const now = new Date().toISOString();
+    let count = 0;
+    db.exec("BEGIN");
+    try {
+      for (const e of entries.slice(0, 20000)) {
+        const fullPath = String(e.fullPath || "").trim();
+        if (!fullPath) continue;
+        const name = String(e.name || path.basename(fullPath)).slice(0, 255);
+        const folder = String(e.folder || path.dirname(fullPath)).slice(0, 500);
+        const ext = String(e.extension || path.extname(name)).toLowerCase().replace(/^\./, "").slice(0, 12);
+        upsertFileIndexStmt.run(fullPath, name, folder, ext, Number(e.sizeBytes) || 0, String(e.modifiedAt || now), now);
+        count++;
+      }
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+    return { ok: true, indexed: count };
+  }
+
+  function searchFileIndex(query, limit = 10) {
+    ensureOpen();
+    const terms = String(query || "").toLowerCase().split(/\s+/).filter((t) => t.length >= 2).slice(0, 6);
+    if (!terms.length) return [];
+    const rows = db.prepare("SELECT full_path, name, folder, extension, size_bytes, modified_at FROM file_index").all();
+    const scored = [];
+    for (const r of rows) {
+      const hay = `${r.name} ${r.folder}`.toLowerCase();
+      let score = 0;
+      for (const t of terms) if (hay.includes(t)) score += r.name.toLowerCase().includes(t) ? 2 : 1;
+      if (score > 0) scored.push({ ...r, score });
+    }
+    scored.sort((a, b) => b.score - a.score || String(b.modified_at).localeCompare(String(a.modified_at)));
+    return scored.slice(0, Math.min(50, Math.max(1, Number(limit) || 10)));
+  }
+
   function listFacts(limit = 100) {
     ensureOpen();
     const nowMs = Date.now();
@@ -1512,6 +1571,8 @@ Assistant: ${safeAssistant}`;
     shouldAutoSummarize,
     summarizeSession,
     getRecentSummaries,
+    indexFiles,
+    searchFileIndex,
     close,
     saveOrUpdateFact,
     saveOrUpdateFactAsync,
