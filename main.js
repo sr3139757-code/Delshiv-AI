@@ -3422,6 +3422,15 @@ async function executeToolRaw(payload = {}) {
     if (tool === "readGmail" || tool === "read_gmail" || tool === "gmail") {
       return await readGmailTool(payload);
     }
+    if (tool === "memoryReview" || tool === "memory_review") {
+      // Lets the user see and remove what is remembered. Read-only except for the explicit remove actions.
+      if (!memoryDb) return { ok: false, action: "memoryReview", error: "Memory is not ready yet." };
+      const op = String(payload.operation || "list").toLowerCase();
+      if (op === "list") return { ok: true, action: "memoryReview", facts: memoryDb.listFacts(50), files: memoryDb.fileIndexStats() };
+      if (op === "delete_fact") return { ok: true, action: "memoryReview", ...memoryDb.deleteFact(payload.id ?? payload.query) };
+      if (op === "clear_files") return { action: "memoryReview", ...memoryDb.clearFileIndex() };
+      return { ok: false, action: "memoryReview", error: `Unknown operation '${op}'. Use list, delete_fact or clear_files.` };
+    }
     if (tool === "sendEmail" || tool === "send_email") {
       // Draft first: without an explicit confirmed=true (set only after the user confirms in conversation), nothing is sent.
       const draft = { to: String(payload.to || "").trim(), subject: String(payload.subject || ""), body: String(payload.body || "") };

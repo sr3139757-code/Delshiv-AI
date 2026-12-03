@@ -1426,6 +1426,20 @@ Assistant: ${safeAssistant}`;
     return { ok: true, indexed: count };
   }
 
+  function fileIndexStats() {
+    ensureOpen();
+    const row = db.prepare("SELECT COUNT(*) AS n, MAX(indexed_at) AS last FROM file_index").get();
+    return { ok: true, files: Number(row?.n) || 0, lastIndexedAt: row?.last || null };
+  }
+
+  // Forgets the whole file index. Nothing else is touched.
+  function clearFileIndex() {
+    ensureOpen();
+    const before = db.prepare("SELECT COUNT(*) AS n FROM file_index").get();
+    db.exec("DELETE FROM file_index");
+    return { ok: true, removed: Number(before?.n) || 0 };
+  }
+
   function searchFileIndex(query, limit = 10) {
     ensureOpen();
     const terms = String(query || "").toLowerCase().split(/\s+/).filter((t) => t.length >= 2).slice(0, 6);
@@ -1573,6 +1587,8 @@ Assistant: ${safeAssistant}`;
     getRecentSummaries,
     indexFiles,
     searchFileIndex,
+    fileIndexStats,
+    clearFileIndex,
     close,
     saveOrUpdateFact,
     saveOrUpdateFactAsync,
