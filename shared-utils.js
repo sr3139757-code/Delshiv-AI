@@ -6,7 +6,9 @@ import net from "net";
 import path from "path";
 
 export const GEMINI_MODELS = [
-  "gemma-2-27b-it",
+  "gemini-flash-lite-latest",
+  "gemini-2.5-flash",
+  "gemini-3-flash-preview",
 ];
 
 const NAMED_ENTITIES = {
@@ -49,6 +51,87 @@ export function cleanPowershellStderr(str) {
     )
   );
   return parts.length ? parts.join("").trim() : raw;
+}
+
+/**
+ * Converts C/JSON-style escaped quotes (`\"`) inside PowerShell double-quoted
+ * strings into PowerShell's backtick-escaped quotes (`` `" ``), while preserving
+ * trailing backslashes on quoted paths like `"C:\dir\"` and single-quoted strings.
+ */
+export function normalizePowerShellCommand(command) {
+  const src = String(command ?? "");
+  if (!src.includes('\\"')) return src;
+
+  let out = "";
+  let inSingle = false;
+  let inDouble = false;
+  let innerQuoteDepth = 0;
+
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    if (inSingle) {
+      out += ch;
+      if (ch === "'" && next === "'") {
+        out += next;
+        i++;
+      } else if (ch === "'") {
+        inSingle = false;
+      }
+      continue;
+    }
+
+    if (inDouble) {
+      if (ch === "`" && next !== undefined) {
+        out += ch + next;
+        i++;
+        continue;
+      }
+      if (ch === '"' && next === '"') {
+        out += '""';
+        i++;
+        continue;
+      }
+      if (ch === "\\" && next === '"') {
+        const afterQuote = src[i + 2];
+        const isClosingPathSlash =
+          innerQuoteDepth === 0 &&
+          (afterQuote === undefined || /[\s;|&),}\]]/.test(afterQuote));
+
+        if (isClosingPathSlash) {
+          out += '\\"';
+          inDouble = false;
+          i++;
+          continue;
+        }
+
+        out += '`"';
+        innerQuoteDepth = innerQuoteDepth === 0 ? 1 : 0;
+        i++;
+        continue;
+      }
+      out += ch;
+      if (ch === '"') {
+        inDouble = false;
+        innerQuoteDepth = 0;
+      }
+      continue;
+    }
+
+    if (ch === "'") {
+      inSingle = true;
+      out += ch;
+    } else if (ch === '"') {
+      inDouble = true;
+      innerQuoteDepth = 0;
+      out += ch;
+    } else {
+      out += ch;
+    }
+  }
+
+  return out;
 }
 
 /** Runs PowerShell script via UTF-16LE Base64 with UTF-8 console encoding forced. */

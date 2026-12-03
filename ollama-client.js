@@ -44,17 +44,33 @@ export async function getOllamaStatus(hostArg) {
   }
 }
 
-export async function askOllama({ prompt, systemPrompt = "", history = [], model = "" } = {}, hostArg) {
+export function pickPreferredOllamaModel(models = [], preferredPatterns = []) {
+  const list = Array.isArray(models) ? models.filter(Boolean) : [];
+  if (!list.length) return "";
+  const patterns = Array.isArray(preferredPatterns) ? preferredPatterns.filter(Boolean) : [];
+  for (const pat of patterns) {
+    const needle = String(pat).toLowerCase();
+    const hit = list.find((m) => m.toLowerCase().includes(needle));
+    if (hit) return hit;
+  }
+  return list[0];
+}
+
+export async function askOllama(
+  { prompt, systemPrompt = "", history = [], model = "", preferredModels = [], timeoutMs = 45000 } = {},
+  hostArg
+) {
   const host = normalizeOllamaHost(hostArg);
   const cleanPrompt = String(prompt || "").trim();
   if (!cleanPrompt) throw new Error("Prompt is empty.");
+  const reqTimeoutMs = Math.min(300000, Math.max(5000, Number(timeoutMs) || 45000));
 
   let targetModel = String(model || process.env.OLLAMA_MODEL || "").trim();
   if (!targetModel) {
     const status = await getOllamaStatus(host);
     if (!status.available) throw new Error(`Ollama is not running at ${host}: ${status.error}`);
     if (!status.models.length) throw new Error("Ollama is running, but no models are installed (run e.g. 'ollama pull llama3.2').");
-    targetModel = status.models[0];
+    targetModel = pickPreferredOllamaModel(status.models, preferredModels);
   }
 
   const messages = [];
@@ -85,7 +101,7 @@ export async function askOllama({ prompt, systemPrompt = "", history = [], model
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: targetModel, messages, stream: false }),
-      signal: AbortSignal.timeout(45000),
+      signal: AbortSignal.timeout(reqTimeoutMs),
     });
   } catch (err) {
     throw new Error(`Ollama is not reachable at ${host}: ${err?.message || "connection failed"}`);

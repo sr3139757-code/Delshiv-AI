@@ -43,6 +43,7 @@ import { createPcKnowledge, cleanCommandText, parseCommandIntent, logCommandTrac
 import { buildStoreLaunchPs, findInstalledAppFast, normalizeAppTarget } from "./app-launcher.js";
 import { createMemoryDb } from "./memory-db.js";
 import { runAutonomousCodingAgent, validateCodeSyntax, CLAUDE_MODELS } from "./src/coding/codingAgent.js";
+import { excelTool } from "./src/tools/excelTool.js";
 import errorLogger from "./src/healing/errorLogger.js";
 import { APP_PATHS, CURRENT_SCHEMA_VERSION, REMOTE_CONFIG_URL, getUserDataDir as getConfigUserDataDir } from "./src/config/appConfig.js";
 import { createRemoteConfigManager } from "./src/config/remoteConfig.js";
@@ -65,6 +66,7 @@ import {
   cleanPowershellStderr,
   decodeHtmlEntities,
   isSafeExternalUrl,
+  normalizePowerShellCommand,
   readJsonSafe,
   runPowerShellDetailed,
 } from "./shared-utils.js";
@@ -355,6 +357,52 @@ export function saveStoredCloudCodeKey(key) {
   return true;
 }
 
+export function readStoredOpenRouterKey() {
+  const store = getSecretsStore();
+  const fromStore = store.getSecret("OPENROUTER_API_KEY");
+  if (fromStore) return fromStore;
+  const fromCloud = readStoredCloudCodeKey();
+  if (fromCloud.startsWith("sk-or-")) return fromCloud;
+  return String(process.env.OPENROUTER_API_KEY || "").trim();
+}
+
+export function saveStoredOpenRouterKey(key) {
+  const clean = String(key || "").trim();
+  if (!clean || clean.length < 10 || /[\r\n\0]/.test(clean)) return false;
+  const ok = getSecretsStore().setSecret("OPENROUTER_API_KEY", clean);
+  if (ok) process.env.OPENROUTER_API_KEY = clean;
+  return ok;
+}
+
+const VALID_CODING_PROVIDERS = new Set(["auto", "openrouter", "anthropic", "ollama"]);
+
+export function readCodingAgentConfig() {
+  const raw = readJsonSafe(APP_PATHS.settings, null);
+  const ca = raw && typeof raw === "object" && raw.codingAgent && typeof raw.codingAgent === "object"
+    ? raw.codingAgent
+    : {};
+  const provider = VALID_CODING_PROVIDERS.has(String(ca.provider || "").toLowerCase())
+    ? String(ca.provider).toLowerCase()
+    : "auto";
+  const ollamaModel = String(ca.ollamaModel || "").trim().slice(0, 120);
+  return { provider, ollamaModel };
+}
+
+export function saveCodingAgentConfig(cfg = {}) {
+  const existing = readJsonSafe(APP_PATHS.settings, null) || {};
+  const rawProv = String(cfg.provider || "auto").toLowerCase().trim();
+  const provider = VALID_CODING_PROVIDERS.has(rawProv) ? rawProv : "auto";
+  const ollamaModel = String(cfg.ollamaModel || "").trim().slice(0, 120);
+  const next = {
+    ...existing,
+    _schemaVersion: CURRENT_SCHEMA_VERSION,
+    updatedAt: new Date().toISOString(),
+    codingAgent: { provider, ollamaModel },
+  };
+  atomicWriteJson(APP_PATHS.settings, next);
+  return { provider, ollamaModel };
+}
+
 export function saveStoredApiKey(key) {
   const clean = String(key || "").trim();
   if (/[\r\n\0]/.test(clean) || !API_KEY_RE.test(clean)) {
@@ -459,6 +507,7 @@ function createWindow() {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
       backgroundThrottling: true,
     },
   });
@@ -834,13 +883,14 @@ export async function runCommandTool(opts = {}) {
     };
 
     if (process.platform === "win32") {
+      const normalizedCommand = normalizePowerShellCommand(command);
       // Encode as UTF-16LE Base64 so Unicode paths (e.g. C:\Users\...\문서\Desktop) are never mangled to ??
       const psScript = [
         "$ProgressPreference = 'SilentlyContinue';",
         "[Console]::InputEncoding = [System.Text.Encoding]::UTF8;",
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;",
         "$OutputEncoding = [System.Text.Encoding]::UTF8;",
-        command,
+        normalizedCommand,
       ].join("\n");
       const encoded = Buffer.from(psScript, "utf16le").toString("base64");
       const psExe = path.join(process.env.SystemRoot || "C:\\Windows", "System32\\WindowsPowerShell\\v1.0\\powershell.exe");
@@ -1149,16 +1199,16 @@ export async function writeFileTool(opts = {}) {
 }
 
 export async function editFileTool(opts = {}) {
-  const o = opts && typeof opts === "object" ? opts : {};
-  const rawPath = o.filePath || o.path || "";
+  const o = typeof opts === "string" ? { filePath: opts } : (opts && typeof opts === "object" ? opts : {});
+  const rawPath = o.filePath || o.path || o.file || o.target || "";
   const actionName = `editFile (${rawPath || "empty"})`;
   try {
     const resolved = resolveFilePath(rawPath, o.cwd);
     if (isProtectedPath(resolved, o.cwd)) {
       return { ok: false, action: actionName, blocked: true, error: `Refusing to edit protected location: ${resolved}` };
     }
-    const targetText = String(o.target ?? o.find ?? "");
-    const replacementText = String(o.replacement ?? o.replace ?? "");
+    const targetText = String(o.target ?? o.find ?? o.oldText ?? "");
+    const replacementText = String(o.replacement ?? o.replace ?? o.newText ?? "");
 
     if (!targetText) {
       throw new Error("editFile requires a non-empty 'target' string to replace.");
@@ -1168,13 +1218,27 @@ export async function editFileTool(opts = {}) {
     }
 
     const existing = await fs.promises.readFile(resolved, "utf-8");
-    if (!existing.includes(targetText)) {
-      throw new Error(`Target string (${targetText.slice(0, 60)}) not found in ${resolved}`);
+    let updated = existing;
+    let occurrences = 0;
+
+    if (existing.includes(targetText)) {
+      occurrences = existing.split(targetText).length - 1;
+      updated = existing.split(targetText).join(replacementText);
+    } else {
+      // Advanced fallback: normalize CRLF/LF line endings and try again
+      const normExisting = existing.replace(/\r\n/g, "\n");
+      const normTarget = targetText.replace(/\r\n/g, "\n");
+      const normReplacement = replacementText.replace(/\r\n/g, "\n");
+      if (normExisting.includes(normTarget)) {
+        occurrences = normExisting.split(normTarget).length - 1;
+        updated = normExisting.split(normTarget).join(normReplacement);
+      } else {
+        throw new Error(`Target string (${targetText.slice(0, 60)}) not found in ${resolved} (even after normalization).`);
+      }
     }
 
-    const occurrences = existing.split(targetText).length - 1;
-    const updated = existing.split(targetText).join(replacementText);
     atomicWriteText(resolved, updated);
+    clearFileSearchCache();
 
     return {
       ok: true,
@@ -3127,7 +3191,28 @@ async function handleToolOrCommandExecution(payload = {}) {
 }
 
 async function executeToolRaw(payload = {}) {
-  const tool = String(payload.tool || payload.action || "execute_command").trim();
+  let rawTool = String(payload.tool || payload.action || "execute_command").trim();
+  // Advanced normalization: strip casing, underscores, hyphens, and spaces for bulletproof tool matching
+  const normTool = rawTool.toLowerCase().replace(/[_-\s]/g, "");
+
+  // Normalize aliases to canonical tool names
+  let tool = rawTool;
+  if (["runcommand", "powershell", "shell", "executocommand", "executecommand"].includes(normTool)) tool = "runCommand";
+  else if (["readscreen", "capturescreen", "read_screen", "captures"].includes(normTool)) tool = "readScreen";
+  else if (["createfolder", "mkdir", "makefolder"].includes(normTool)) tool = "createFolder";
+  else if (["deletepath", "deletefolder", "deletefile", "removepath"].includes(normTool)) tool = "deletePath";
+  else if (["readfile", "cat"].includes(normTool)) tool = "readFile";
+  else if (["writefile", "savefile"].includes(normTool)) tool = "writeFile";
+  else if (["editfile", "updatefile"].includes(normTool)) tool = "editFile";
+  else if (["globfiles", "findfiles", "dir"].includes(normTool)) tool = "globFiles";
+  else if (["searchfiles", "grepfiles"].includes(normTool)) tool = "searchFiles";
+  else if (["websearch", "searchweb", "google"].includes(normTool)) tool = "webSearch";
+  else if (["openurl", "browse", "openwebsite"].includes(normTool)) tool = "openUrl";
+  else if (["openapp", "launchapp", "startapp"].includes(normTool)) tool = "open_app";
+  else if (["systemcontrol", "sysctrl", "pccontrol"].includes(normTool)) tool = "systemControl";
+  else if (["mediacontrol", "music", "play"].includes(normTool)) tool = "mediaControl";
+  else if (["cleanjunk", "junkcleaner", "optimize"].includes(normTool)) tool = "cleanJunk";
+
   const target = String(payload.target || payload.command || payload.query || payload.folderName || "").trim();
   const rawText = String(payload.rawText || target || tool).trim();
   const actionLabel = target
@@ -3316,14 +3401,20 @@ async function executeToolRaw(payload = {}) {
       return await smartExecuteTool(payload);
     }
     if (tool === "codingAgent" || tool === "coding_agent" || tool === "autonomousCoding") {
+      const savedCfg = readCodingAgentConfig();
       const res = await runAutonomousCodingAgent({
         task: payload.task || payload.prompt || payload.query || target,
         context: payload.context || "",
         targetFile: payload.targetFile || payload.file || "",
         language: payload.language || "javascript",
         runTests: payload.runTests !== false,
+        provider: payload.provider || savedCfg.provider || "auto",
+        ollamaModel: payload.ollamaModel || savedCfg.ollamaModel || "",
       });
       return { action: "codingAgent", ...res };
+    }
+    if (tool === "excelTool" || tool === "excel_tool" || tool === "excel") {
+      return await excelTool({ ...payload, resolvePath: resolveFilePath });
     }
     if (tool === "systemHealth" || tool === "system_health") {
       return await systemHealthTool(payload);
@@ -4058,6 +4149,14 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
       return { ok: false, error: err?.message || "WebSocket constructor failed" };
     }
     liveSessions.set(id, sock);
+    const cleanupOnSenderDestroy = () => {
+      const active = liveSessions.get(id);
+      if (active) {
+        liveSessions.delete(id);
+        try { active.close(); } catch { /* ignore */ }
+      }
+    };
+    sender.once("destroyed", cleanupOnSenderDestroy);
     sock.addEventListener("open", () => emit({ type: "open" }));
     sock.addEventListener("message", async (e) => {
       let text = e.data;
@@ -4069,6 +4168,7 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
     sock.addEventListener("error", (e) => emit({ type: "error", message: String(e?.message || "socket error") }));
     sock.addEventListener("close", (e) => {
       liveSessions.delete(id);
+      try { sender.removeListener("destroyed", cleanupOnSenderDestroy); } catch { /* ignore */ }
       emit({ type: "close", code: e?.code ?? 1000, reason: String(e?.reason || "") });
     });
     return { ok: true, id };
@@ -4769,6 +4869,7 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
   ipcMain.handle("delshiv:query-document", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "queryDocument" })));
   ipcMain.handle("delshiv:manage-windows", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "manageWindows" })));
   ipcMain.handle("delshiv:automate-input", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "automateInput" })));
+  ipcMain.handle("delshiv:excel-tool", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "excelTool" })));
   ipcMain.handle("delshiv:quickbar-hide", () => {
     if (quickBarWin && !quickBarWin.isDestroyed()) quickBarWin.hide();
     return { ok: true };
@@ -4897,6 +4998,31 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
       return ok ? { ok: true, masked: `${String(key).trim().slice(0, 8)}...${String(key).trim().slice(-4)}` } : { ok: false, error: "Invalid Cloud Code / Anthropic API key." };
     } catch (err) {
       logBackendError("delshiv:save-cloudcode-key", err);
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }));
+  ipcMain.handle("delshiv:get-openrouter-key-status", requireAuth(() => {
+    const k = readStoredOpenRouterKey();
+    return { ok: true, configured: Boolean(k), masked: k ? `${k.slice(0, 9)}...${k.slice(-4)}` : "" };
+  }));
+  ipcMain.handle("delshiv:save-openrouter-key", requireAuth((_evt, key) => {
+    try {
+      const ok = saveStoredOpenRouterKey(key);
+      return ok ? { ok: true, masked: `${String(key).trim().slice(0, 9)}...${String(key).trim().slice(-4)}` } : { ok: false, error: "Invalid OpenRouter API key." };
+    } catch (err) {
+      logBackendError("delshiv:save-openrouter-key", err);
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }));
+  ipcMain.handle("delshiv:get-coding-agent-config", requireAuth(() => {
+    return { ok: true, ...readCodingAgentConfig() };
+  }));
+  ipcMain.handle("delshiv:save-coding-agent-config", requireAuth((_evt, cfg = {}) => {
+    try {
+      const saved = saveCodingAgentConfig(cfg);
+      return { ok: true, ...saved };
+    } catch (err) {
+      logBackendError("delshiv:save-coding-agent-config", err);
       return { ok: false, error: err?.message || String(err) };
     }
   }));

@@ -56,6 +56,9 @@ export function createBackgroundPool({
   function emitUpdate(rec, eventKind) {
     const snap = snapshotTask(rec);
     emitter.emit("task-update", { event: eventKind, task: snap });
+    if (global.ipcRenderer) {
+      global.ipcRenderer.send("task-update", { event: eventKind, task: snap });
+    }
   }
 
   function trimHistory() {

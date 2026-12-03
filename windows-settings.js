@@ -54,13 +54,13 @@ export async function setBrightness(levelOrDelta, isDelta = false) {
   const rounded = Math.round(num);
   const ps = isDelta
     ? `
-$cur = (Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction Stop | Select-Object -First 1).CurrentBrightness
+$cur = (Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightness -ErrorAction Stop | Select-Object -First 1).CurrentBrightness
 $next = [math]::Max(0, [math]::Min(100, $cur + (${rounded})))
-(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop | Select-Object -First 1).WmiSetBrightness(1, $next) | Out-Null
+(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods -ErrorAction Stop | Select-Object -First 1).WmiSetBrightness(1, $next) | Out-Null
 $next`
     : `
 $val = [math]::Max(0, [math]::Min(100, ${rounded}))
-(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop | Select-Object -First 1).WmiSetBrightness(1, $val) | Out-Null
+(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods -ErrorAction Stop | Select-Object -First 1).WmiSetBrightness(1, $val) | Out-Null
 $val`;
   try {
     const val = await runPowerShell(ps, { timeout: 12000 });

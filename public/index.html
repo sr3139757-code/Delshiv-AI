@@ -3459,6 +3459,8 @@
       <video id="lsVideo" class="ls-video" muted playsinline></video>
       <div class="ls-row">
         <select id="lsScreen" aria-label="Screen to share"><option value="0">Loading screens...</option></select>
+        <label style="font-size:11px;display:flex;align-items:center;gap:3px;cursor:pointer;"><input type="checkbox" id="lsAudio"> Audio</label>
+        <label style="font-size:11px;display:flex;align-items:center;gap:3px;cursor:pointer;"><input type="checkbox" id="lsSmart" checked> Smart Vision</label>
         <button type="button" class="ibtn" id="lsStart">▶ Start</button>
         <button type="button" class="ibtn" id="lsStop" disabled>■ Stop</button>
         <button type="button" class="ibtn" id="lsSnap" disabled>📸 Snapshot</button>
@@ -3705,6 +3707,20 @@
       </div>
 
       <div class="mtitle" style="display:flex;align-items:center;justify-content:space-between">
+        <span>🌐 OPENROUTER API KEY (CODING AGENT)</span>
+        <span id="openRouterKeyStatusBadge"
+          style="font-size:10px;padding:2px 8px;border-radius:99px;background:rgba(56,189,248,0.12);color:var(--cyan)">CHECKING...</span>
+      </div>
+      <div class="field" style="margin-bottom:12px">
+        <div style="display:flex;gap:8px">
+          <input id="openRouterApiKeyInput" type="password" placeholder="Paste OpenRouter Key (sk-or-v1-...)"
+            autocomplete="off" style="flex:1">
+          <button type="button" class="btn-main" id="saveOpenRouterKeyBtn" style="padding:0 16px;white-space:nowrap">SAVE KEY</button>
+        </div>
+        <small id="openRouterKeyStatusHint" style="color:var(--muted);font-size:11px;display:block;margin-top:4px">Powers free cloud coding via OpenRouter (`openrouter/free`) with automatic local Ollama fallback.</small>
+      </div>
+
+      <div class="mtitle" style="display:flex;align-items:center;justify-content:space-between">
         <span>💻 CLOUD CODE &amp; ANTHROPIC API KEY (AUTONOMOUS CODING AGENT)</span>
         <span id="cloudCodeKeyStatusBadge"
           style="font-size:10px;padding:2px 8px;border-radius:99px;background:rgba(56,189,248,0.12);color:var(--cyan)">CHECKING...</span>
@@ -3715,7 +3731,7 @@
             autocomplete="off" style="flex:1">
           <button type="button" class="btn-main" id="saveCloudCodeKeyBtn" style="padding:0 16px;white-space:nowrap">SAVE KEY</button>
         </div>
-        <small id="cloudCodeKeyStatusHint" style="color:var(--muted);font-size:11px;display:block;margin-top:4px">Powers autonomous coding agent: generation, code refinement, tests &amp; execution workflows (loaded from .env / encrypted secrets).</small>
+        <small id="cloudCodeKeyStatusHint" style="color:var(--muted);font-size:11px;display:block;margin-top:4px">Powers autonomous coding agent (with background OpenRouter Free &amp; local Ollama fallback).</small>
       </div>
 
       <div class="mtitle">🔐 GOOGLE SUBSCRIBER ACCOUNT</div>
@@ -4047,11 +4063,20 @@
     }
 
     const LIVE_MODELS = [
+      "models/gemini-2.5-flash-native-audio-preview-12-2025",
+      "models/gemini-3.1-flash-live-preview",
       "models/gemini-3.8-live",
-      "models/gemini-3.1-flash-live-preview"
+      "models/gemini-2.0-flash-live-001"
+    ];
+    const TTS_MODELS = [
+      "gemini-2.5-flash-preview-tts",
+      "gemini-3.8-flash-lite-tts",
+      "gemini-3.8-flash-tts"
     ];
     const FAST_MODELS = [
-      "gemma-2-27b-it"
+      "gemini-flash-lite-latest",
+      "gemini-2.5-flash",
+      "gemini-3-flash-preview"
     ];
     const modelCooldownUntil = new Map();
 
@@ -4252,7 +4277,10 @@
     }
     const isBotSpeaking = () => Boolean(playCtx && playCtx.currentTime < playbackTime + 0.25);
 
+    let ttsSpeakGen = 0;
+
     function stopPlayback() {
+      ttsSpeakGen++;
       playSources.forEach(s => { try { s.stop(); } catch (err) { console.debug("[ui] non-fatal:", err && err.message ? err.message : err); } });
       playSources = [];
       if (playCtx) playbackTime = playCtx.currentTime;
@@ -4838,11 +4866,18 @@
       }
 
       // 8. Supported Windows Hardware Controls -> direct systemControl dispatch
-      if (/^(?:please\s+)?(?:brightness\s*(?:up|badhao)|increase\s+brightness|ब्राइटनेस\s*बढ़ाओ)$/i.test(clean)) {
+      if (/(?:brightness|ब्राइटनेस)\b.*(?:up|badhao|barha|increase|tez|jyada|badao|बढ़ाओ|तेज)/i.test(clean) && !/\b(?:down|kam|decrease|ghatao|कम)\b/i.test(clean)) {
         return { tool: "systemControl", operation: "brightness_up", rawText: s };
       }
-      if (/^(?:please\s+)?(?:brightness\s*(?:down|kam\s*karo)|decrease\s+brightness|ब्राइटनेस\s*कम\s*करो)$/i.test(clean)) {
+      if (/(?:brightness|ब्राइटनेस)\b.*(?:down|kam|decrease|ghatao|dheemi|kam\s*karo|कम|घटाओ)/i.test(clean)) {
         return { tool: "systemControl", operation: "brightness_down", rawText: s };
+      }
+      const setBrightMatch = clean.match(/(?:brightness|ब्राइटनेस)\b.*?(\d+)/i) || clean.match(/(\d+)\s*(?:%|percent)?\s*(?:brightness|ब्राइटनेस)/i);
+      if (setBrightMatch) {
+        const val = Number(setBrightMatch[1]);
+        if (!isNaN(val) && val >= 0 && val <= 100) {
+          return { tool: "systemControl", operation: "set_brightness", value: val, rawText: s };
+        }
       }
       if (/^(?:please\s+)?(?:turn\s+)?(?:bluetooth\s*(?:on|chalu)|ब्लूटूथ\s*(?:ऑन|चालू))$/i.test(clean)) {
         return { tool: "systemControl", operation: "bluetooth_on", rawText: s };
@@ -5050,11 +5085,7 @@
       return String(res?.message || res?.summary || "Completed successfully.");
     }
 
-    function ensureTurnStatusCard(moduleName) {
-      clearEmpty();
-      if (activeTurnStatusCard && activeTurnStatusCard.el && activeTurnStatusCard.el.isConnected) {
-        return activeTurnStatusCard;
-      }
+    function createStatusCardElement(moduleName) {
       const el = document.createElement("div");
       el.className = "mod-status-card";
       el.dataset.state = "RUNNING";
@@ -5121,9 +5152,59 @@
           toggleExpand();
         }
       });
-      chat.appendChild(el);
+      return el;
+    }
+
+    function persistToolStatusCard(entry) {
+      if (!entry || !Array.isArray(entry.steps) || !entry.steps.length) return;
+      try {
+        const list = getLocalChatHistory();
+        const cardId = entry.cardId || `card_${Date.now()}`;
+        entry.cardId = cardId;
+        const latest = entry.steps[entry.steps.length - 1] || { module: "agent_task" };
+        const serialized = {
+          role: "tool_card",
+          cardId,
+          module: latest.module || "agent_task",
+          totalMs: Number(entry.totalMs) || 100,
+          steps: entry.steps.slice(0, 24).map((s) => ({
+            module: s.module || "agent_task",
+            input: s.input && typeof s.input === "object" ? s.input : {},
+            output: String(s.output || "").slice(0, 4000),
+            ok: Boolean(s.ok),
+            pending: false,
+            ms: Number(s.ms) || 100,
+          })),
+          timeStr: nowT(),
+          timestamp: new Date().toISOString(),
+        };
+        const existingIdx = list.findIndex((m) => m && m.role === "tool_card" && m.cardId === cardId);
+        if (existingIdx >= 0) {
+          list[existingIdx] = serialized;
+        } else {
+          list.push(serialized);
+        }
+        if (list.length > 180) list.splice(0, list.length - 180);
+        localStorage.setItem("delshiv_chat_history", JSON.stringify(list));
+      } catch (err) {
+        console.debug("[ui] non-fatal persistToolStatusCard:", err?.message || err);
+      }
+    }
+
+    function ensureTurnStatusCard(moduleName) {
+      clearEmpty();
+      if (activeTurnStatusCard && activeTurnStatusCard.el && activeTurnStatusCard.el.isConnected) {
+        return activeTurnStatusCard;
+      }
+      const el = createStatusCardElement(moduleName);
+      if (botBubble && botBubble.isConnected && botBubble.parentElement === chat) {
+        chat.insertBefore(el, botBubble);
+      } else {
+        chat.appendChild(el);
+      }
       chat.scrollTop = chat.scrollHeight;
-      activeTurnStatusCard = { el, steps: [], totalMs: 0 };
+      const cardId = `card_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      activeTurnStatusCard = { cardId, el, steps: [], totalMs: 0 };
       return activeTurnStatusCard;
     }
 
@@ -5271,6 +5352,7 @@
         ms: stepMs,
       });
       refreshTurnStatusCardDom(entry, null);
+      persistToolStatusCard(entry);
       chat.scrollTop = chat.scrollHeight;
     }
 
@@ -5389,7 +5471,19 @@
             label: { type: "STRING", description: "Short human-readable task label" },
             filePath: { type: "STRING", description: "Target file path for write_file" },
             content: { type: "STRING", description: "Content for write_file" },
-            files: { type: "ARRAY", items: { type: "OBJECT" }, description: "Array of {filePath, content, append} items for write_batch" },
+            files: {
+              type: "ARRAY",
+              items: {
+                type: "OBJECT",
+                properties: {
+                  filePath: { type: "STRING", description: "Target file path" },
+                  content: { type: "STRING", description: "File content to write" },
+                  append: { type: "BOOLEAN", description: "Append instead of overwrite" }
+                },
+                required: ["filePath", "content"]
+              },
+              description: "Array of {filePath, content, append} items for write_batch"
+            },
             sourcePath: { type: "STRING", description: "Source path for copy/move" },
             destinationPath: { type: "STRING", description: "Destination path for copy/move" },
             query: { type: "STRING", description: "Search query for search_files" },
@@ -5713,7 +5807,7 @@
       },
       {
         name: "codingAgent",
-        description: "Autonomous Production-Level Coding Agent powered by Cloud Code & Anthropic API (Claude). Generates, refines, analyzes syntax, and validates complete production-grade code, modules, bugfixes, or unit tests for any language (JavaScript, TypeScript, Python, C#, etc.).",
+        description: "Autonomous Production-Level Coding Agent powered by Anthropic Claude, OpenRouter Free, and local Ollama fallback. Automatically switches to local Ollama if API credits run out or offline. Generates, refines, analyzes syntax, and validates complete production-grade code.",
         parameters: {
           type: "OBJECT",
           properties: {
@@ -5721,9 +5815,58 @@
             context: { type: "STRING", description: "Optional existing source code, schema, or error log context" },
             targetFile: { type: "STRING", description: "Optional file path where this code will live or be tested" },
             language: { type: "STRING", description: "Programming language (e.g. javascript, typescript, python, csharp, html, json)" },
-            runTests: { type: "BOOLEAN", description: "Whether to run automated syntax and test validation" }
+            runTests: { type: "BOOLEAN", description: "Whether to run automated syntax and test validation" },
+            provider: { type: "STRING", description: "Optional backend: 'auto' (default, falls back to Ollama on credit/API errors), 'ollama' (force local Ollama), 'openrouter', or 'anthropic'" },
+            ollamaModel: { type: "STRING", description: "Optional local Ollama model name (e.g. 'qwen2.5-coder:7b')" }
           },
           required: ["task"]
+        }
+      },
+      {
+        name: "excelTool",
+        description: "Advanced Microsoft Excel Automation Tool. Works directly on an open blank Excel workbook OR opens a workbook. Supports all Excel features & 75+ keyboard shortcuts: write/read cells & 2D ranges, Excel formulas (=SUM, =AVERAGE, =IF, =VLOOKUP, =XLOOKUP, etc.), full formatting (bold, colors, borders, currency/date/percent numberFormat, merge, wrap, autoFit), Excel Tables (create_table), Sort & Filter, Conditional Formatting (data_bars, color_scale, duplicates, rules), Data Validation dropdowns, Charts (column, bar, line, pie, area, scatter), PivotTables, Worksheet management & Freeze Panes, Find & Replace, Save/Export PDF, all-in-one build_sheet, and executing any Excel shortcut (shortcut='Ctrl+T' | 'auto_sum' | 'create_table' | 'autofit_columns' | etc.).",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            operation: { type: "STRING", description: "status, open, list_shortcuts, shortcut, read_range, write_cell, write_range, apply_formula, format_range, create_table, sort_filter, conditional_format, data_validation, insert_chart, create_pivot, manage_sheet, find_replace, build_sheet, save, or export_pdf" },
+            shortcut: { type: "STRING", description: "Named shortcut (e.g. 'auto_sum', 'create_table', 'bold', 'autofit_columns', 'toggle_filter', 'freeze_panes', 'insert_chart') or raw combo/sequence (e.g. 'Ctrl+T', 'Alt+=')" },
+            targetCell: { type: "STRING", description: "Cell to select before running shortcut (e.g. 'A1', 'D12')" },
+            startCell: { type: "STRING", description: "Starting cell for write_cell/write_range/build_sheet (default 'A1')" },
+            range: { type: "STRING", description: "Target range (e.g. 'A1:F10')" },
+            value: { type: "STRING", description: "Single value for write_cell" },
+            values: { type: "ARRAY", items: { type: "ARRAY", items: { type: "STRING" } }, description: "2D array of rows for write_range (each row is an array of cell values/formulas as strings)" },
+            formula: { type: "STRING", description: "Excel formula (e.g. '=SUM(B2:B10)')" },
+            headers: { type: "ARRAY", items: { type: "STRING" }, description: "Header row strings for build_sheet" },
+            rows: { type: "ARRAY", items: { type: "ARRAY", items: { type: "STRING" } }, description: "2D array of data rows (including formulas) for build_sheet" },
+            totalsRow: { type: "ARRAY", items: { type: "STRING" }, description: "Optional totals row values/formulas for build_sheet" },
+            columnFormats: { type: "STRING", description: "JSON object string mapping 1-based column index to Excel numberFormat, e.g. '{\"3\": \"₹#,##0.00\"}'" },
+            bold: { type: "BOOLEAN" },
+            italic: { type: "BOOLEAN" },
+            fontSize: { type: "NUMBER" },
+            fontColor: { type: "STRING", description: "Hex color like '#FFFFFF'" },
+            bgColor: { type: "STRING", description: "Hex fill color like '#0F172A'" },
+            numberFormat: { type: "STRING", description: "Excel number format (e.g. '₹#,##0.00', '0.00%', 'yyyy-mm-dd')" },
+            borders: { type: "STRING", description: "thin, medium, outline, or none" },
+            align: { type: "STRING", description: "left, center, or right" },
+            merge: { type: "BOOLEAN" },
+            wrapText: { type: "BOOLEAN" },
+            autoFit: { type: "BOOLEAN" },
+            chartType: { type: "STRING", description: "column, bar, line, pie, area, or scatter" },
+            dataRange: { type: "STRING", description: "Data range for chart (e.g. 'A1:B10')" },
+            title: { type: "STRING", description: "Chart title" },
+            tableStyle: { type: "STRING", description: "Excel table style (default 'TableStyleMedium2')" },
+            ruleType: { type: "STRING", description: "Conditional format rule: data_bars, color_scale, duplicates, greater_than, less_than, equal, between, text_contains" },
+            items: { type: "ARRAY", items: { type: "STRING" }, description: "Dropdown list items for data_validation" },
+            subOperation: { type: "STRING", description: "For manage_sheet: add, rename, switch, delete, list, freeze_panes" },
+            sheetName: { type: "STRING" },
+            newName: { type: "STRING" },
+            freezeCell: { type: "STRING", description: "Cell for freeze_panes (e.g. 'A2')" },
+            filePath: { type: "STRING", description: "File path for open, save, or export_pdf" },
+            savePath: { type: "STRING", description: "Optional save path for build_sheet" },
+            category: { type: "STRING", description: "Shortcut category filter for list_shortcuts" },
+            query: { type: "STRING", description: "Search query for list_shortcuts" }
+          },
+          required: ["operation"]
         }
       },
       {
@@ -6270,7 +6413,7 @@
           const now = Date.now();
           const allVisionModels = Array.isArray(FAST_MODELS) && FAST_MODELS.length
             ? FAST_MODELS
-            : ["gemma-2-27b-it"];
+            : ["gemini-3.5-flash-lite"];
           const readyVision = allVisionModels.filter((m) => (modelCooldownUntil.get(m) || 0) <= now);
           const visionModels = readyVision.length ? readyVision : allVisionModels;
           let vJson = null;
@@ -6639,7 +6782,7 @@
         window.__remoteConfigState?.config?.prompts?.extraSystemInstruction
           ? String(window.__remoteConfigState.config.prompts.extraSystemInstruction)
           : "",
-        "TOOL EXECUTION HONESTY & SAFETY RULE: You have real function-calling tools (`systemControl`, `readScreen`, `createFolder`, `deletePath`, `open_app`, `runCommand`, `readFile`, `writeFile`, `editFile`, `globFiles`, `searchFiles`, `movePath`, `renamePath`, `copyPath`, `revealPath`, `backgroundTask`, `webSearch`, `openUrl`, `manageNotes`, `manageTasks`, `scheduleTask`, `generateReport`, `getToolActivity`, `searchCode`, `dailyBriefing`, `workflowMacro`, `organizeFiles`, `memory`, `searchPastChats`, `manageChatHistory`, `queryDocument`, `queryUploadedFile`, `manageWindows`, `automateInput`, `systemHealth`, `networkTools`, `ruleEngine`, `extractTextFromImage`, `smartExecute`, `codingAgent`, `openFile`, `readGmail`, `cleanJunk`, `readWebPage`, `fetch_page`, `youtube_transcript`, `clipboardHistory`, `focusMode`, `mediaControl`, `appUpdate`, `pinLock`, `managePlugins`, `getErrorLogs`). Use `manageChatHistory` whenever BOSS asks to open History, load the 1st/2nd/latest/matching chat ('first chat open karo', 'फर्स्ट चैट ओपन करो', 'purani chat kholo'), start a new chat, or delete a chat from History. Use `searchFiles` or `globFiles` with `path`/`cwd` ('Desktop', 'Downloads', 'Documents', 'all', or exact path) to search files, folders, apps, and file content — it automatically searches ALL Windows & OneDrive Desktop paths. For heavy/long file writing, batch document generation, or non-blocking operations, use `backgroundTask` (or `writeFile`/`generateReport` with `background=true`) so worker threads execute disk I/O in parallel without slowing down conversation. UPLOADED FILES RULE: BOSS can upload or attach images, PDFs, CSVs, code, and documents directly in chat. Whenever uploaded file context/media is present OR BOSS asks about an uploaded/attached file ('is file me kya hai', 'bol ke batao', 'explain this file'), NEVER claim you cannot receive files — analyze the attached image/context directly or call `queryUploadedFile` to inspect it. There is NO popup dialog. AUTONOMOUS EXECUTION RULE: Execute tasks directly without repeatedly asking permission! Creating files, writing HTML/JS/Python code, opening apps, moving/renaming/copying files, searching files, taking screenshots, checking health, reading files, and running standard commands execute IMMEDIATELY without asking. ONLY TWO specific situations require user confirmation: 1) Permanent DELETION of files/folders/data (`deletePath`, empty recycle bin/cleanJunk), and 2) Downloading external files from the internet (`downloadFile` or download commands). For all other tasks (like creating login page, opening browser, editing file, writing code, launching apps), execute the tool directly on the first try with confirmed=true. If a tool returns `needsConfirmation: true`, ask BOSS: 'Kya main ye delete/download karun?' and re-call with confirmed: true after BOSS confirms. Never hesitate or ask permission to write files or run programs.",
+        "TOOL EXECUTION HONESTY & SAFETY RULE: You have real function-calling tools (`systemControl`, `readScreen`, `createFolder`, `deletePath`, `open_app`, `runCommand`, `readFile`, `writeFile`, `editFile`, `globFiles`, `searchFiles`, `movePath`, `renamePath`, `copyPath`, `revealPath`, `backgroundTask`, `webSearch`, `openUrl`, `manageNotes`, `manageTasks`, `scheduleTask`, `generateReport`, `getToolActivity`, `searchCode`, `dailyBriefing`, `workflowMacro`, `organizeFiles`, `memory`, `searchPastChats`, `manageChatHistory`, `queryDocument`, `queryUploadedFile`, `manageWindows`, `automateInput`, `systemHealth`, `networkTools`, `ruleEngine`, `extractTextFromImage`, `smartExecute`, `codingAgent`, `excelTool`, `openFile`, `readGmail`, `cleanJunk`, `readWebPage`, `fetch_page`, `youtube_transcript`, `clipboardHistory`, `focusMode`, `mediaControl`, `appUpdate`, `pinLock`, `managePlugins`, `getErrorLogs`). Use `manageChatHistory` whenever BOSS asks to open History, load the 1st/2nd/latest/matching chat ('first chat open karo', 'फर्स्ट चैट ओपन करो', 'purani chat kholo'), start a new chat, or delete a chat from History. Use `searchFiles` or `globFiles` with `path`/`cwd` ('Desktop', 'Downloads', 'Documents', 'all', or exact path) to search files, folders, apps, and file content — it automatically searches ALL Windows & OneDrive Desktop paths. For heavy/long file writing, batch document generation, or non-blocking operations, use `backgroundTask` (or `writeFile`/`generateReport` with `background=true`) so worker threads execute disk I/O in parallel without slowing down conversation. UPLOADED FILES RULE: BOSS can upload or attach images, PDFs, CSVs, code, and documents directly in chat. Whenever uploaded file context/media is present OR BOSS asks about an uploaded/attached file ('is file me kya hai', 'bol ke batao', 'explain this file'), NEVER claim you cannot receive files — analyze the attached image/context directly or call `queryUploadedFile` to inspect it. There is NO popup dialog. AUTONOMOUS EXECUTION RULE: Execute tasks directly without repeatedly asking permission! Creating files, writing HTML/JS/Python code, opening apps, moving/renaming/copying files, searching files, taking screenshots, checking health, reading files, and running standard commands execute IMMEDIATELY without asking. ONLY TWO specific situations require user confirmation: 1) Permanent DELETION of files/folders/data (`deletePath`, empty recycle bin/cleanJunk), and 2) Downloading external files from the internet (`downloadFile` or download commands). For all other tasks (like creating login page, opening browser, editing file, writing code, launching apps), execute the tool directly on the first try with confirmed=true. If a tool returns `needsConfirmation: true`, ask BOSS: 'Kya main ye delete/download karun?' and re-call with confirmed: true after BOSS confirms. Never hesitate or ask permission to write files or run programs.",
         "BACKGROUND WORKER CONTINUITY RULE: Background tasks run in dedicated worker threads independently of conversation turns. NEVER pause, cancel, or stop any running or queued background task just because BOSS changes topics, keeps chatting, or opens a new chat — keep conversing normally and clearly without any confusion while background tasks keep running to completion. ONLY call `backgroundTask(operation='cancel')` or `backgroundTask(operation='cancel_all')` when BOSS explicitly orders you to stop a task or stop all tasks (e.g. 'task stop kardo', 'sabhi kaam rok do', 'stop all tasks'). As soon as a task finishes, Delshiv receives a completion event and updates BOSS automatically.",
         "TASK COMPLETION & ANTI-DRIFT RULE: NEVER re-greet BOSS mid-conversation (no 'aapka swagat hai', no 'aaj aapki kya seva karun') and NEVER offer or switch to a daily briefing, weather readout, or news summary unless BOSS explicitly asked for a briefing, weather, or news. Treat Current Live Weather and Current Live Headlines strictly as silent background context unless requested. When BOSS gives you a task (or confirms 'ha'/'yes' or provides a PIN to continue a pending task), stay locked on that exact task until it is 100% done: immediately execute the needed tool(s), inspect the actual output returned (`stdout`, `files`, `items`, `answer`), perform any follow-up analysis or requested steps, and reply directly with the concrete results of that task.",
         "STRICT COMMAND ISOLATION RULE: ONLY execute tools or desktop commands that BOSS explicitly requests in the CURRENT spoken or typed message. NEVER run, resume, or retry any command, app launch (e.g. WhatsApp/Chrome), window action, or click from archived past sessions, past summaries, or old chat messages visible on a shared screen! If BOSS only asks a question (e.g. 'tumhe screen dikhai de rahi hai?', 'kya chal raha hai?'), answer the question directly without launching or modifying any apps.",
@@ -6657,9 +6800,10 @@
     }
 
     function getRecentHistoryContents(limit = 10) {
-      const hist = getLocalChatHistory().slice(-limit);
+      const hist = getLocalChatHistory().filter((m) => m && m.role !== "tool_card").slice(-limit);
       const out = [];
       for (const m of hist) {
+        if (m.role === "tool_card") continue;
         const role = m.role === "user" ? "user" : "model";
         const text = String(m.text || "").trim();
         if (!text) continue;
@@ -7040,7 +7184,7 @@
         const timer = setTimeout(() => {
           try { if (sock) sock.close(); } catch (err) { console.debug("[ui] non-fatal:", err && err.message ? err.message : err); }
           finish({ ok: false, error: `Handshake timeout on ${modelName}` });
-        }, 6500);
+        }, 10000);
 
         try {
           sock = new BackendLiveSocket();
@@ -7055,25 +7199,27 @@
             finish({ ok: false, cancelled: true });
             return;
           }
-          const setupPayload = {
-            setup: {
-              model: modelName,
-              generationConfig: {
-                responseModalities: ["AUDIO"],
-                speechConfig: {
-                  voiceConfig: {
-                    prebuiltVoiceConfig: { voiceName: prefs.voice || "Charon" }
-                  }
+          const isLegacy20 = /gemini-2\.0-/i.test(modelName);
+          const setupObj = {
+            model: modelName,
+            generationConfig: {
+              responseModalities: ["AUDIO"],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName: prefs.voice || "Charon" }
                 }
-              },
-              contextWindowCompression: { slidingWindow: {} },
-              sessionResumption: liveResumptionHandle ? { handle: liveResumptionHandle } : {},
-              systemInstruction: { parts: [{ text: buildSystemPrompt() }] },
-              tools: [{ functionDeclarations: DELSHIV_TOOL_DECLARATIONS }],
-              inputAudioTranscription: {},
-              outputAudioTranscription: {}
-            }
+              }
+            },
+            systemInstruction: { parts: [{ text: buildSystemPrompt() }] },
+            tools: [{ functionDeclarations: DELSHIV_TOOL_DECLARATIONS }],
+            inputAudioTranscription: {},
+            outputAudioTranscription: {}
           };
+          if (!isLegacy20) {
+            setupObj.contextWindowCompression = { slidingWindow: {} };
+            setupObj.sessionResumption = liveResumptionHandle ? { handle: liveResumptionHandle } : {};
+          }
+          const setupPayload = { setup: setupObj };
           try {
             sock.send(JSON.stringify(setupPayload));
           } catch (sendErr) {
@@ -7211,10 +7357,10 @@
     async function connectLiveVoice({ seamless = false } = {}) {
       disconnectLiveVoice({ preserveUi: seamless });
       const gen = liveSessionGen;
+      const hdrFlash = $("#hdrFlashInfo");
       farewellTriggered = false;
       if (!seamless) {
         setState("connecting");
-        const hdrFlash = $("#hdrFlashInfo");
         if (hdrFlash) hdrFlash.textContent = "LINKING...";
       }
 
@@ -7368,7 +7514,15 @@
                 return { ok: false, errorCode: "API_AUTH_ERROR", error: "Gemini API Key invalid or unauthorized. Please check Settings (⚙)." };
               }
               if (res.status === 429 || res.status === 404 || res.status === 503) {
-                modelCooldownUntil.set(model, Date.now() + (res.status === 503 ? 20000 : 60000));
+                let cooldownMs = res.status === 503 ? 20000 : 60000;
+                if (res.status === 429) {
+                  const retryMin = msg.match(/retry in\s+(\d+)m/i);
+                  const retrySec = msg.match(/retry in\s+(\d+(?:\.\d+)?)s/i);
+                  if (retryMin) cooldownMs = Math.min(30 * 60 * 1000, Math.max(60000, Number(retryMin[1]) * 60 * 1000));
+                  else if (retrySec) cooldownMs = Math.min(10 * 60 * 1000, Math.max(15000, Math.ceil(Number(retrySec[1]) * 1000)));
+                  else if (/per day|free_tier/i.test(msg)) cooldownMs = 15 * 60 * 1000;
+                }
+                modelCooldownUntil.set(model, Date.now() + cooldownMs);
               }
               lastErr = `${model} (${res.status}): ${msg}`;
               DiagEngine.record({
@@ -7496,10 +7650,56 @@
       return { heard: "", reply: "", validJson: false };
     }
 
-    function speakTextFallback(text) {
+    async function speakTextFallback(text) {
       if (state !== "active" || isMuted) return;
       const clean = String(text || "").replace(/[*_`#>]/g, " ").replace(/\s+/g, " ").trim();
-      if (!clean || typeof window.speechSynthesis === "undefined") return;
+      if (!clean) return;
+      const myGen = ++ttsSpeakGen;
+      try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+
+      if (isOnline() && isValidKeyFormat(apiKey)) {
+        const now = Date.now();
+        const readyTts = TTS_MODELS.filter((m) => (modelCooldownUntil.get(m) || 0) <= now);
+        const candidates = readyTts.length ? readyTts : TTS_MODELS;
+        for (const ttsModel of candidates) {
+          if (myGen !== ttsSpeakGen || state !== "active" || isMuted) return;
+          try {
+            const res = await backendGeminiFetch(ttsModel, {
+              contents: [{ role: "user", parts: [{ text: clean.slice(0, 1200) }] }],
+              generationConfig: {
+                responseModalities: ["AUDIO"],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName: prefs.voice || "Charon" }
+                  }
+                }
+              }
+            }, 12000);
+            if (!res.ok) {
+              if (res.status === 404 || res.status === 429) {
+                modelCooldownUntil.set(ttsModel, Date.now() + 5 * 60 * 1000);
+              }
+              continue;
+            }
+            const json = await res.json();
+            const parts = json?.candidates?.[0]?.content?.parts || [];
+            let played = false;
+            if (myGen !== ttsSpeakGen || state !== "active" || isMuted) return;
+            for (const part of parts) {
+              if (part?.inlineData?.data) {
+                playChunk(part.inlineData.data);
+                played = true;
+              }
+            }
+            if (played) return;
+          } catch (err) {
+            console.debug("[tts] model fallback:", ttsModel, err?.message || err);
+          }
+        }
+      }
+
+      if (myGen !== ttsSpeakGen || state !== "active" || isMuted) return;
+      if (typeof window.speechSynthesis === "undefined") return;
       try {
         window.speechSynthesis.cancel();
         const utt = new SpeechSynthesisUtterance(clean.slice(0, 1200));
@@ -7950,6 +8150,15 @@
       renderStatus();
     }
     $("#muteBtn").onclick = toggleMute;
+    if (window.delshivHost && typeof window.delshivHost.onTriggerVoice === "function") {
+      window.delshivHost.onTriggerVoice(() => {
+        if (state === "inactive") {
+          $("#actBtn")?.click();
+        } else if (isMuted) {
+          toggleMute();
+        }
+      });
+    }
     window.addEventListener("keydown", e => {
       if ((e.key === "m" || e.key === "M") && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && !$(".overlay.show")) toggleMute();
       if (e.key === "Escape") closeModals();
@@ -8025,13 +8234,29 @@
         if (list && list.length > 0) {
           clearEmpty();
           chat.innerHTML = "";
+          const msgCount = list.filter((m) => m && m.role !== "tool_card").length;
           const div = document.createElement("div");
           div.className = "chat-history-divider";
-          div.innerHTML = `<span>⏳ SAVED CONVERSATION (${list.length} MESSAGES)</span>`;
+          div.innerHTML = `<span>⏳ SAVED CONVERSATION (${msgCount} MESSAGES)</span>`;
           chat.appendChild(div);
 
           let listUpdated = false;
           for (const m of list) {
+            if (!m) continue;
+            if (m.role === "tool_card" && Array.isArray(m.steps) && m.steps.length) {
+              const cardEl = createStatusCardElement(m.module || m.steps[m.steps.length - 1]?.module || "agent_task");
+              const restoredEntry = {
+                cardId: m.cardId || `card_restored_${Date.now()}`,
+                el: cardEl,
+                steps: m.steps,
+                totalMs: Number(m.totalMs) || m.steps.reduce((acc, s) => acc + (Number(s?.ms) || 100), 0),
+                startedAt: null,
+                liveTimer: null,
+              };
+              refreshTurnStatusCardDom(restoredEntry, null);
+              chat.appendChild(cardEl);
+              continue;
+            }
             const cleanText = transliterateUrduToHindiSync(m.text || "");
             if (cleanText !== m.text) {
               m.text = cleanText;
@@ -9523,10 +9748,48 @@
         if (res?.ok) {
           $("#cloudCodeApiKeyInput").value = "";
           updateCloudCodeKeyUI();
+      updateOpenRouterKeyUI();
           Sfx.play("ok");
           addNote("✅ Cloud Code & Anthropic API Key saved.", "ok");
         } else {
           addNote("⚠️ " + (res?.error || "Failed to save key."), "err");
+        }
+      };
+    }
+
+    async function updateOpenRouterKeyUI() {
+      const badge = $("#openRouterKeyStatusBadge");
+      const input = $("#openRouterApiKeyInput");
+      const hint = $("#openRouterKeyStatusHint");
+      if (!badge || !window.delshivHost?.getOpenRouterKeyStatus) return;
+      try {
+        const res = await window.delshivHost.getOpenRouterKeyStatus();
+        if (res?.configured) {
+          badge.textContent = `CONFIGURED (${res.masked})`;
+          badge.style.background = "rgba(52,211,153,0.15)";
+          badge.style.color = "var(--green)";
+          if (input) input.placeholder = `Current key: ${res.masked} (paste new key to replace)`;
+          if (hint) hint.textContent = "OpenRouter API Key active for Autonomous Coding Agent.";
+        } else {
+          badge.textContent = "NOT SET";
+          badge.style.background = "rgba(251,191,36,0.15)";
+          badge.style.color = "#fbbf24";
+        }
+      } catch { /* ignore */ }
+    }
+
+    if ($("#saveOpenRouterKeyBtn")) {
+      $("#saveOpenRouterKeyBtn").onclick = async () => {
+        const val = ($("#openRouterApiKeyInput")?.value || "").trim();
+        if (!val) { addNote("⚠️ Paste a valid OpenRouter API key (sk-or-...) first.", "err"); return; }
+        const res = await window.delshivHost.saveOpenRouterKey(val);
+        if (res?.ok) {
+          $("#openRouterApiKeyInput").value = "";
+          updateOpenRouterKeyUI();
+          Sfx.play("ok");
+          addNote("✅ OpenRouter API Key saved.", "ok");
+        } else {
+          addNote("⚠️ " + (res?.error || "Failed to save OpenRouter key."), "err");
         }
       };
     }
@@ -9648,6 +9911,7 @@
       updateApiKeyUI();
       updateTavilyKeyUI();
       updateCloudCodeKeyUI();
+      updateOpenRouterKeyUI();
       if (typeof applyAuthenticatedUI === "function") applyAuthenticatedUI(authUser);
       syncVoiceSelectionUI(prefs.voice);
       $$(".sw[data-k]").forEach(s => s.classList.toggle("on", !!prefs[s.dataset.k]));

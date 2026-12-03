@@ -1538,7 +1538,7 @@ Assistant: ${safeAssistant}`;
 export async function checkMemoryServerStatus({
   endpoint = "https://generativelanguage.googleapis.com/v1beta",
   apiKey = "",
-  model = "gemma-2-27b-it",
+  model = "gemini-3.5-flash-lite",
   timeoutMs = 5000,
 } = {}) {
   const start = Date.now();

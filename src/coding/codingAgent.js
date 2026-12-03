@@ -4,13 +4,21 @@
 import fs from "fs";
 import path from "path";
 import vm from "vm";
-import { runPowerShellDetailed } from "../../shared-utils.js";
-import { readStoredCloudCodeKey } from "../../main.js";
+import { GEMINI_MODELS, runPowerShellDetailed } from "../../shared-utils.js";
+import { readStoredApiKey, readStoredCloudCodeKey, readStoredOpenRouterKey } from "../../main.js";
+
+let anthropicCreditExhaustedUntil = 0;
 
 export const CLAUDE_MODELS = [
-  "claude-3-7-sonnet-20250219",
-  "claude-3-5-sonnet-20241022",
-  "claude-3-5-haiku-20241022",
+  "claude-sonnet-4-6",
+  "claude-sonnet-4-5-20250929",
+  "claude-haiku-4-5-20251001",
+];
+
+export const OPENROUTER_FREE_MODELS = [
+  "qwen/qwen3-coder:free",
+  "openrouter/free",
+  "deepseek/deepseek-r1-0528:free",
 ];
 
 /**
@@ -44,21 +52,205 @@ export function validateCodeSyntax(code, language = "javascript") {
 }
 
 /**
- * Calls Anthropic Messages API using the configured CLOUD_CODE_API_KEY / ANTHROPIC_API_KEY.
+ * Calls OpenRouter Chat Completions API (supports free `:free` & `openrouter/free` models).
  */
-export async function callAnthropicMessages({
+export async function callOpenRouterMessages({
   prompt,
   system = "",
-  model = CLAUDE_MODELS[0],
+  models = OPENROUTER_FREE_MODELS,
   maxTokens = 4096,
   temperature = 0.2,
   apiKey = "",
 } = {}) {
-  const key = String(apiKey || readStoredCloudCodeKey() || "").trim();
+  const key = String(apiKey || readStoredOpenRouterKey() || process.env.OPENROUTER_API_KEY || "").trim();
   if (!key) {
+    return { ok: false, provider: "openrouter", error: "OpenRouter API key is not configured." };
+  }
+  const modelList = Array.isArray(models) && models.length ? models : OPENROUTER_FREE_MODELS;
+  const messages = [];
+  if (system) messages.push({ role: "system", content: system });
+  messages.push({ role: "user", content: prompt });
+
+  let lastErr = "OpenRouter request failed.";
+  let lastStatus = 0;
+  for (const m of modelList) {
+    try {
+      const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${key}`,
+          "HTTP-Referer": "https://delshiv.ai",
+          "X-Title": "Delshiv AI Coding Agent",
+        },
+        body: JSON.stringify({
+          model: m,
+          messages,
+          max_tokens: maxTokens,
+          temperature,
+        }),
+        signal: AbortSignal.timeout(120000),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        lastStatus = res.status;
+        lastErr = data?.error?.message || `HTTP ${res.status}`;
+        if (res.status === 401 || res.status === 402 || res.status === 403) break;
+        continue;
+      }
+      const text = String(data?.choices?.[0]?.message?.content || "").trim();
+      if (!text) {
+        lastErr = `OpenRouter ${m} returned empty response.`;
+        continue;
+      }
+      return {
+        ok: true,
+        provider: "openrouter",
+        model: `openrouter/${data?.model || m}`,
+        text,
+        usage: data?.usage || null,
+      };
+    } catch (err) {
+      lastErr = err?.message || String(err);
+    }
+  }
+  return { ok: false, provider: "openrouter", status: lastStatus, error: lastErr };
+}
+
+/**
+ * Calls Gemini API as a coding fallback using the configured GEMINI_API_KEY.
+ */
+export async function callGeminiForCoding({
+  prompt,
+  system = "",
+  maxTokens = 8192,
+  temperature = 0.2,
+  fallbackFrom = "",
+  fallbackReason = "",
+} = {}) {
+  const apiKey = String(readStoredApiKey() || "").trim();
+  if (!apiKey) {
+    return { ok: false, provider: "gemini", error: "GEMINI_API_KEY is not configured." };
+  }
+  let lastErr = "Gemini coding request failed.";
+  for (const model of GEMINI_MODELS) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+      const body = {
+        contents: [{ role: "user", parts: [{ text: String(prompt || "") }] }],
+        generationConfig: { temperature, maxOutputTokens: maxTokens },
+      };
+      if (system) {
+        body.systemInstruction = { parts: [{ text: String(system) }] };
+      }
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(90000),
+      });
+      if (!res.ok) {
+        const errBody = (await res.text().catch(() => "")).slice(0, 240);
+        lastErr = `Gemini ${model} HTTP ${res.status}: ${errBody}`;
+        if (res.status === 400 || res.status === 401 || res.status === 403) break;
+        continue;
+      }
+      const data = await res.json();
+      const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("").trim();
+      if (!text) {
+        lastErr = `Gemini ${model} returned empty response.`;
+        continue;
+      }
+      return {
+        ok: true,
+        provider: "gemini",
+        model: fallbackFrom ? `gemini/${model} (fallback)` : `gemini/${model}`,
+        text,
+        usage: null,
+        fallbackFrom: fallbackFrom || undefined,
+        fallbackReason: fallbackReason || undefined,
+      };
+    } catch (err) {
+      lastErr = err?.message || String(err);
+    }
+  }
+  return { ok: false, provider: "gemini", error: lastErr };
+}
+
+/**
+ * Calls Anthropic Messages API (or OpenRouter Free / Gemini on credit/API issues or explicit request).
+ */
+export async function callAnthropicMessages({
+  prompt,
+  system = "",
+  model = "",
+  maxTokens = 4096,
+  temperature = 0.2,
+  apiKey = "",
+  provider = "auto",
+  ollamaModel = "",
+} = {}) {
+  const mode = String(provider || "auto").toLowerCase().trim();
+  const key = String(apiKey || readStoredCloudCodeKey() || "").trim();
+  const openRouterKey = key.startsWith("sk-or-")
+    ? key
+    : String(readStoredOpenRouterKey() || process.env.OPENROUTER_API_KEY || "").trim();
+
+  if (mode === "gemini") {
+    return await callGeminiForCoding({ prompt, system, maxTokens, temperature });
+  }
+
+  const runFallbackChain = async (primaryName, primaryErr, primaryStatus = 0) => {
+    const errors = [`${primaryName}: ${primaryErr}`];
+    if (openRouterKey && primaryName !== "openrouter") {
+      const orRes = await callOpenRouterMessages({ prompt, system, apiKey: openRouterKey, maxTokens, temperature });
+      if (orRes.ok) {
+        return { ...orRes, fallbackFrom: primaryName, fallbackReason: primaryErr };
+      }
+      errors.push(`OpenRouter: ${orRes.error}`);
+    }
+    const geminiFallback = await callGeminiForCoding({
+      prompt,
+      system,
+      maxTokens: Math.max(4096, maxTokens),
+      temperature,
+      fallbackFrom: primaryName,
+      fallbackReason: primaryErr,
+    });
+    if (geminiFallback.ok) return geminiFallback;
+    errors.push(`Gemini: ${geminiFallback.error}`);
+
     return {
       ok: false,
-      error: "Anthropic / Cloud Code API Key is not configured. Please add it in Settings (⚙) or .env.",
+      status: primaryStatus,
+      error: errors.join(" | "),
+    };
+  };
+
+  if (mode === "openrouter" || (!mode.startsWith("anthropic") && key.startsWith("sk-or-"))) {
+    const orRes = await callOpenRouterMessages({
+      prompt,
+      system,
+      apiKey: openRouterKey,
+      maxTokens,
+      temperature,
+    });
+    if (orRes.ok || mode === "openrouter") return orRes;
+    return await runFallbackChain("openrouter", orRes.error, orRes.status);
+  }
+
+  if (!key || (mode === "auto" && Date.now() < anthropicCreditExhaustedUntil)) {
+    const reason = !key ? "Anthropic key not set" : "Anthropic credit balance low (cooldown active)";
+    if (openRouterKey) {
+      const orRes = await callOpenRouterMessages({ prompt, system, apiKey: openRouterKey, maxTokens, temperature });
+      if (orRes.ok) return orRes;
+      return await runFallbackChain("openrouter", orRes.error, orRes.status);
+    }
+    const geminiRes = await callGeminiForCoding({ prompt, system, maxTokens: Math.max(4096, maxTokens), temperature });
+    if (geminiRes.ok) return geminiRes;
+    return {
+      ok: false,
+      error: `${reason}. Fallback error — Gemini: ${geminiRes.error}`,
     };
   }
 
@@ -68,50 +260,72 @@ export async function callAnthropicMessages({
     "x-api-key": key,
     "anthropic-version": "2023-06-01",
   };
+  const modelsToTry = model ? [model, ...CLAUDE_MODELS.filter((m) => m !== model)] : CLAUDE_MODELS;
 
-  const payload = {
-    model,
-    max_tokens: maxTokens,
-    temperature,
-    messages: [{ role: "user", content: prompt }],
-  };
-  if (system) {
-    payload.system = system;
-  }
+  let lastErr = "Failed to call Anthropic API.";
+  let lastStatus = 0;
 
-  try {
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(30000),
-    });
-
-    const data = await res.json();
-    if (!res.ok) {
-      return {
-        ok: false,
-        status: res.status,
-        error: data?.error?.message || `HTTP ${res.status}: Failed to call Anthropic API.`,
-      };
+  for (const candidateModel of modelsToTry) {
+    const payload = {
+      model: candidateModel,
+      max_tokens: maxTokens,
+      temperature,
+      messages: [{ role: "user", content: prompt }],
+    };
+    if (system) {
+      payload.system = system;
     }
 
-    const text = Array.isArray(data?.content)
-      ? data.content.filter((c) => c.type === "text").map((c) => c.text).join("\n")
-      : "";
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(30000),
+      });
 
-    return {
-      ok: true,
-      model: data?.model || model,
-      text: text.trim(),
-      usage: data?.usage || null,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err?.message || String(err),
-    };
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        lastStatus = res.status;
+        lastErr = data?.error?.message || `HTTP ${res.status}: Anthropic API error`;
+        if (res.status === 402 || /credit balance|billing|insufficient/i.test(lastErr)) {
+          anthropicCreditExhaustedUntil = Date.now() + 10 * 60 * 1000;
+        }
+        // Retry next Claude model only on model-not-found (404) or transient 5xx; break immediately on auth/credit/billing errors
+        if (res.status === 404 || res.status >= 500) continue;
+        break;
+      }
+
+      const text = Array.isArray(data?.content)
+        ? data.content.filter((c) => c.type === "text").map((c) => c.text).join("\n")
+        : "";
+
+      if (!text.trim()) {
+        lastErr = `Anthropic ${candidateModel} returned empty response.`;
+        continue;
+      }
+
+      return {
+        ok: true,
+        provider: "anthropic",
+        model: data?.model || candidateModel,
+        text: text.trim(),
+        usage: data?.usage || null,
+      };
+    } catch (err) {
+      lastErr = err?.message || String(err);
+    }
   }
+
+  if (mode !== "anthropic") {
+    return await runFallbackChain("anthropic", lastErr, lastStatus);
+  }
+
+  return {
+    ok: false,
+    status: lastStatus,
+    error: lastErr,
+  };
 }
 
 /**
@@ -128,6 +342,8 @@ export async function runAutonomousCodingAgent({
   language = "javascript",
   runTests = false,
   apiKey = "",
+  provider = "auto",
+  ollamaModel = "",
 } = {}) {
   const startTs = Date.now();
   const rawTask = String(task || "").trim();
@@ -159,6 +375,8 @@ Provide:
     prompt: generationPrompt,
     system: systemInstruction,
     apiKey,
+    provider,
+    ollamaModel,
   });
 
   if (!initialRes.ok) {
@@ -189,6 +407,8 @@ Fix all errors and return the complete corrected production-ready code in a \`\`
       prompt: refinementPrompt,
       system: systemInstruction,
       apiKey,
+      provider: initialRes.provider || provider,
+      ollamaModel,
     });
 
     if (refineRes.ok) {
@@ -218,7 +438,10 @@ Fix all errors and return the complete corrected production-ready code in a \`\`
     task: rawTask,
     targetFile,
     language,
+    provider: initialRes.provider || "anthropic",
     model: initialRes.model,
+    fallbackFrom: initialRes.fallbackFrom,
+    fallbackReason: initialRes.fallbackReason,
     code: extractedCode,
     fullResponse: initialRes.text,
     syntaxValid: syntaxCheck.ok || refinementApplied,

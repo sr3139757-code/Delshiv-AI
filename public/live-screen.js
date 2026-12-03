@@ -1,6 +1,4 @@
-// Live Screen panel: shares one display into a preview and analyses it continuously.
-// Analysis = change detection on a small grayscale copy, once per second (cheap, no network).
-// Consent: sharing starts only when the user presses Start; the OS "sharing" indicator stays on.
+// Advanced Live Screen & AI Vision System with Audio Loopback & Smart Triggers for Delshiv AI
 (() => {
   "use strict";
 
@@ -10,6 +8,8 @@
     chip: $("#lsChip"),
     video: $("#lsVideo"),
     screen: $("#lsScreen"),
+    audio: $("#lsAudio"),
+    smart: $("#lsSmart"),
     start: $("#lsStart"),
     stop: $("#lsStop"),
     snap: $("#lsSnap"),
@@ -17,24 +17,18 @@
   };
   if (!ui.video || !ui.start) return;
 
+  let stream = null;
+  let analysisTimer = null;
+  let prevGray = null;
+
   const SAMPLE_W = 160;
   const SAMPLE_H = 90;
-  const SAMPLE_MS = 1000;
-  const STILL_PCT = 0.5;   // below this average change = still
-  const ACTIVE_PCT = 3;    // above this = high activity
-
   const sampleCanvas = document.createElement("canvas");
   sampleCanvas.width = SAMPLE_W;
   sampleCanvas.height = SAMPLE_H;
   const sctx = sampleCanvas.getContext("2d", { willReadFrequently: true });
 
-  let stream = null;
-  let timer = null;
-  let prevGray = null;
-  let level = "still";
-  let changeHistory = [];
-
-  function captureFrameBase64(maxWidth = 1024, quality = 0.72) {
+  function captureFrameBase64(maxWidth = 1920, quality = 0.90) {
     if (!ui.video.videoWidth || !ui.video.videoHeight) return "";
     const scale = Math.min(1, maxWidth / ui.video.videoWidth);
     const w = Math.max(1, Math.round(ui.video.videoWidth * scale));
@@ -42,7 +36,10 @@
     const c = document.createElement("canvas");
     c.width = w;
     c.height = h;
-    c.getContext("2d").drawImage(ui.video, 0, 0, w, h);
+    const ctx = c.getContext("2d", { alpha: false });
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(ui.video, 0, 0, w, h);
     const dataUrl = c.toDataURL("image/jpeg", quality);
     return dataUrl.slice(dataUrl.indexOf(",") + 1);
   }
@@ -52,7 +49,6 @@
     ui.status.classList.toggle("ls-on", on);
   };
 
-
   function setSharing(on) {
     ui.chip.textContent = on ? "LIVE" : "OFF";
     ui.chip.style.color = on ? "#39ff14" : "";
@@ -60,18 +56,20 @@
     ui.stop.disabled = !on;
     ui.snap.disabled = !on;
     ui.screen.disabled = on;
+    if (ui.audio) ui.audio.disabled = on;
+    if (ui.smart) ui.smart.disabled = on;
   }
 
   async function loadScreens() {
     if (typeof host.liveScreenSources !== "function") {
       ui.start.disabled = true;
-      setStatus("Live screen needs the desktop app (preload bridge not found).");
+      setStatus("Live screen requires desktop bridge.");
       return;
     }
     const res = await host.liveScreenSources();
     if (!res?.ok || !res.screens?.length) {
       ui.screen.innerHTML = '<option value="0">No screen found</option>';
-      setStatus(res?.error || "No screen found to share.");
+      setStatus(res?.error || "No screen found.");
       return;
     }
     ui.screen.innerHTML = res.screens
@@ -80,14 +78,8 @@
     ui.screen.value = String(res.selected ?? 0);
   }
 
-  function describeChange(pct) {
-    if (pct < STILL_PCT) return { level: "still", label: "Still" };
-    if (pct < ACTIVE_PCT) return { level: "minor", label: "Minor change" };
-    return { level: "active", label: "High activity" };
-  }
-
-  function sampleFrame() {
-    if (!ui.video.videoWidth) return;
+  function runSmartVisionCheck() {
+    if (!ui.smart?.checked || !ui.video.videoWidth) return;
     sctx.drawImage(ui.video, 0, 0, SAMPLE_W, SAMPLE_H);
     const px = sctx.getImageData(0, 0, SAMPLE_W, SAMPLE_H).data;
     const gray = new Uint8Array(SAMPLE_W * SAMPLE_H);
@@ -98,12 +90,9 @@
       let diff = 0;
       for (let j = 0; j < gray.length; j++) diff += Math.abs(gray[j] - prevGray[j]);
       const pct = (diff / gray.length / 255) * 100;
-      changeHistory.push(pct);
-      if (changeHistory.length > 30) changeHistory.shift();
-      const { level: next, label } = describeChange(pct);
-      level = next;
-      const avg = changeHistory.reduce((a, b) => a + b, 0) / changeHistory.length;
-      setStatus(`${label} · change ${pct.toFixed(1)}% · 30s average ${avg.toFixed(1)}%`, next !== "still");
+      if (pct > 4.0) {
+        setStatus(`Smart Vision: Significant activity detected (${pct.toFixed(1)}%).`, true);
+      }
     }
     prevGray = gray;
   }
@@ -113,17 +102,37 @@
     try {
       const idx = Number(ui.screen.value) || 0;
       if (typeof host.liveScreenSelect === "function") await host.liveScreenSelect({ index: idx });
-      stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 5 }, audio: false });
+
+      const includeAudio = ui.audio?.checked ? {
+        mandatory: {
+          googEchoCancellation: true,
+          googAutoGainControl: true,
+          googNoiseSuppression: true,
+          googHighpassFilter: true
+        }
+      } : false;
+
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          displaySurface: "monitor",
+          logicalSurface: true,
+          cursor: "always",
+          frameRate: { ideal: 30, max: 60 }
+        },
+        audio: includeAudio
+      });
+
       ui.video.srcObject = stream;
       await ui.video.play();
       const track = stream.getVideoTracks()[0];
-      track?.addEventListener("ended", stop); // user stopped sharing from the OS indicator
+      track?.addEventListener("ended", () => stop());
+
       prevGray = null;
-      changeHistory = [];
-      level = "still";
-      timer = setInterval(sampleFrame, SAMPLE_MS);
+      if (analysisTimer) clearInterval(analysisTimer);
+      analysisTimer = setInterval(runSmartVisionCheck, 2000);
+
       setSharing(true);
-      setStatus("Sharing started. Watching for changes…", true);
+      setStatus("Advanced HD live streaming & smart vision active.", true);
     } catch (err) {
       await stop(true);
       setStatus(`Could not start sharing: ${err?.message || err}`);
@@ -131,27 +140,24 @@
   }
 
   async function stop(silent = false) {
-    if (timer) clearInterval(timer);
-    timer = null;
-    if (stream) stream.getTracks().forEach((t) => t.stop());
+    if (analysisTimer) clearInterval(analysisTimer);
+    analysisTimer = null;
+    if (stream) {
+      stream.getTracks().forEach((t) => t.stop());
+    }
     stream = null;
     ui.video.srcObject = null;
     prevGray = null;
     setSharing(false);
-    if (!silent) setStatus("Sharing stopped.");
+    if (!silent) setStatus("Screen sharing stopped.");
   }
 
   async function snapshot() {
     if (!ui.video.videoWidth) return;
-    const c = document.createElement("canvas");
-    c.width = ui.video.videoWidth;
-    c.height = ui.video.videoHeight;
-    c.getContext("2d").drawImage(ui.video, 0, 0);
-    const dataUrl = c.toDataURL("image/jpeg", 0.85);
-    const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
-    if (typeof host.liveScreenSaveFrame !== "function") return;
+    const b64 = captureFrameBase64(1920, 0.92);
+    if (!b64 || typeof host.liveScreenSaveFrame !== "function") return;
     const res = await host.liveScreenSaveFrame({ imageBase64: b64 });
-    setStatus(res?.ok ? `Snapshot saved: ${res.path}` : `Snapshot failed: ${res?.error || "unknown error"}`, Boolean(res?.ok));
+    setStatus(res?.ok ? `HD Snapshot saved: ${res.path}` : `Snapshot failed: ${res?.error || "unknown error"}`, Boolean(res?.ok));
   }
 
   ui.start.addEventListener("click", start);
@@ -161,7 +167,7 @@
 
   window.delshivLiveScreen = {
     isSharing: () => Boolean(stream),
-    getActivity: () => level,
+    getActivity: () => (stream ? "active" : "still"),
     captureFrameBase64,
   };
 
