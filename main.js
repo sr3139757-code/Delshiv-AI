@@ -2502,6 +2502,13 @@ export async function smartExecuteTool(opts = {}) {
     };
   }
 
+  // Chrome requests always go to Delshiv's own debug-profile browser, never the PC's everyday Chrome.
+  // Checked before the strategy list, because the Start Menu search would otherwise find the personal Chrome.
+  const chromeAsked = /\bchrome\b/i.test(`${target} ${goal} ${command}`) && !/https?:|\.(com|in|org|net|io|ai)\b/i.test(`${target} ${goal}`);
+  if (chromeAsked && /\b(open|kholo|khol|launch|start|chalu|chalao|khol do)\b/i.test(`${goal} ${target}`)) {
+    return { ...(await executeToolRaw({ tool: "open_app", target: "chrome" })), action: actionName };
+  }
+
   // Safety check up front for file paths so protected paths are rejected immediately without trying 4 fallback strategies
   const candidatePath = target || (kind === "read_file" || kind === "find_file" ? goal : "");
   if (candidatePath && isProtectedPath(candidatePath)) {
