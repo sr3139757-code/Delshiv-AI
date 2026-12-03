@@ -4106,14 +4106,25 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
     const timeoutMs = Math.min(120000, Math.max(3000, Number(opts?.timeoutMs) || 15000));
     const bareModel = model.replace(/^models\//, "");
     try {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(bareModel)}:generateContent`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      const rawText = await res.text();
-      return { ok: res.ok, status: res.status, rawText };
+      // If the requested model was retired (404 "not found"), move on to the known-good list
+      // instead of failing the whole chat turn.
+      const candidates = [bareModel, ...GEMINI_MODELS.filter((m) => m !== bareModel)];
+      let res = null;
+      let rawText = "";
+      let usedModel = bareModel;
+      for (const candidate of candidates) {
+        res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidate)}:generateContent`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        rawText = await res.text();
+        usedModel = candidate;
+        if (res.status !== 404) break;
+        logBackendError(`gemini-generate [${candidate} not found, trying next model]`, new Error(rawText.slice(0, 200)), { source: "main.js:gemini-generate" });
+      }
+      return { ok: res.ok, status: res.status, rawText, usedModel, fallbackFrom: usedModel !== bareModel ? bareModel : undefined };
     } catch (err) {
       const timedOut = err?.name === "TimeoutError" || err?.name === "AbortError";
       return {

@@ -9167,6 +9167,7 @@
     };
 
     let hasLiveWeather = false;
+    let weatherAutoRetries = 0;
     async function loadWeather(manualRefresh = false) {
       const box = $("#weatherBox");
       const chip = $("#weatherCityChip");
@@ -9249,6 +9250,11 @@
           root_cause: "Could not fetch live weather from Open-Meteo API.",
           suggested_solution: hasLiveWeather ? "Retaining last live weather reading; click ⟳ to retry." : "Check internet connection and click ⟳ to retry."
         });
+        // At startup the network is often not ready yet, so retry on its own a few times.
+        if (!hasLiveWeather && weatherAutoRetries < 4) {
+          weatherAutoRetries++;
+          setTimeout(() => loadWeather(true), 15000);
+        }
       }
     }
     if ($("#weatherRefreshBtn")) $("#weatherRefreshBtn").onclick = () => { Sfx.play("click"); loadWeather(true); };
