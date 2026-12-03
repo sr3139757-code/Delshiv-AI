@@ -3017,8 +3017,9 @@ const KNOWN_WINDOWS_APPS = {
   "control panel": "Start-Process control.exe",
   settings: "Start-Process ms-settings:",
   camera: "Start-Process microsoft.windows.camera:",
-  chrome: "Start-Process chrome",
-  "google chrome": "Start-Process chrome",
+  // Opens the user's own everyday Chrome profile (never the Delshiv debug profile).
+  chrome: "$c = @(\"$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe\", \"${env:ProgramFiles(x86)}\\Google\\Chrome\\Application\\chrome.exe\") | Where-Object { Test-Path $_ } | Select-Object -First 1; if ($c) { Start-Process -FilePath $c } else { Start-Process chrome }",
+  "google chrome": "$c = @(\"$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe\", \"${env:ProgramFiles(x86)}\\Google\\Chrome\\Application\\chrome.exe\") | Where-Object { Test-Path $_ } | Select-Object -First 1; if ($c) { Start-Process -FilePath $c } else { Start-Process chrome }",
   edge: "Start-Process msedge",
   "microsoft edge": "Start-Process msedge",
   vscode: "Start-Process code",
