@@ -33,7 +33,7 @@ import { runWithStrategies, findFileAcrossUserDirs, buildSmartStrategies } from 
 import { listGmailMessages, readGmailMessage } from "./gmail-tool.js";
 import { scanJunkFiles, cleanJunkFiles } from "./junk-cleaner.js";
 import { readWebPage } from "./web-reader.js";
-import { createClipboardHistory } from "./clipboard-history.js";
+import { createClipboardHistory, extractFromText } from "./clipboard-history.js";
 import { createFocusManager } from "./focus-mode.js";
 import { sendMediaKey, playYouTube } from "./media-control.js";
 import { createPinGuard } from "./pin-guard.js";
@@ -2414,7 +2414,19 @@ export async function clipboardHistoryTool(opts = {}) {
       clipboardHistory.clear();
       return { ok: true, action: actionName, items: [], message: "Clipboard history cleared." };
     }
-    throw new Error(`Unsupported clipboardHistory operation "${op}". Valid: list, search, restore, clear.`);
+    if (op === "pin" || op === "unpin") {
+      const item = clipboardHistory.pin(opts.id || opts.index || "1", op === "pin");
+      if (!item) throw new Error("Clipboard history item not found.");
+      return { ok: true, action: actionName, item, message: `${op === "pin" ? "Pinned" : "Unpinned"} the clipboard item (${item.kind}).` };
+    }
+    if (op === "extract") {
+      const item = clipboardHistory.getByIndexOrId(opts.id || opts.index || "1");
+      if (!item) throw new Error("Clipboard history item not found.");
+      const found = extractFromText(item.text);
+      const total = found.urls.length + found.emails.length + found.numbers.length;
+      return { ok: true, action: actionName, kind: item.kind, ...found, message: total ? `Found ${found.urls.length} link(s), ${found.emails.length} email(s) and ${found.numbers.length} number(s).` : "Nothing to extract from that item." };
+    }
+    throw new Error(`Unsupported clipboardHistory operation "${op}". Valid: list, search, restore, pin, unpin, extract, clear.`);
   } catch (err) {
     const logEntry = logBackendError(actionName, err, { source: "main.js:clipboardHistory" });
     return { ok: false, action: actionName, error: err?.message || String(err), logEntry };
