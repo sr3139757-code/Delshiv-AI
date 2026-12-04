@@ -2632,7 +2632,13 @@ function readGmailApiKey() {
   return String(process.env.GMAIL_API_KEY || "").trim() || readStoredApiKey();
 }
 
+// Gmail is paused for now (Google OAuth verification pending). Set to true to bring it back.
+const GMAIL_ENABLED = false;
+
 async function getValidGmailAccessToken(forceRefresh = false) {
+  if (!GMAIL_ENABLED) {
+    throw new Error("Gmail abhi band hai. Google verification mukammal hone ke baad yeh dobara chalu hoga.");
+  }
   const sess = currentAuthSession || loadAuthSession();
   if (!sess || !sess.accessToken) {
     throw new Error("Gmail access requires Google Sign-In. Please sign in with Google once to grant Gmail permission.");
@@ -4121,7 +4127,10 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
   // A revoked account loses its session immediately.
   let authCheckCache = { at: 0, email: "", ok: false };
   const AUTH_CHECK_TTL_MS = 5000;
+  // Google sign-in gate is switched off for now (Gmail authorization removed). Set to false to restore the gate.
+  const GOOGLE_AUTH_GATE_ENABLED = false;
   const isAuthenticated = () => {
+    if (!GOOGLE_AUTH_GATE_ENABLED) return true;
     const user = currentAuthSession || loadAuthSession();
     if (!user || !user.email || user.whitelisted !== true) return false;
     const email = String(user.email).trim().toLowerCase();

@@ -131,7 +131,24 @@ const VALID_EXCEL_OPS = new Set([
   "build_sheet",
   "save",
   "export_pdf",
+  "list_headers",
+  "run_steps",
 ]);
+
+// Normalise a header/field name for matching: trims, lowercases, collapses spaces.
+// (Used by resolveField below; keep in sync with list_headers output.)
+const normName = (s) => String(s ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+
+// Resolve a requested field name against real headers. Returns the exact header or throws
+// with the list of available headers, so the model can correct itself.
+function resolveField(requested, headers, role) {
+  const want = normName(typeof requested === "string" ? requested : requested?.field);
+  const hit = headers.find((h) => normName(h) === want);
+  if (hit !== undefined) return hit;
+  const soft = headers.find((h) => normName(h).includes(want) || want.includes(normName(h)));
+  if (soft !== undefined && want) return soft;
+  throw new Error(`Pivot ${role} field '${requested}' not found. Available headers: ${headers.join(", ")}.`);
+}
 
 // True only when no Excel instance is running. Keyboard fallback is allowed
 // for this case alone; any other COM error (bad range, wrong sheet) must surface
@@ -417,7 +434,7 @@ $out = @()
 for ($r = 1; $r -le $maxR; $r++) {
   $rowArr = @()
   for ($c = 1; $c -le $maxC; $c++) {
-    $cell = $rng.Cells.Item($r, $c)
+    $cell = $rng.Item($r, $c)
     $rowArr += [string]$cell.Text
   }
   $out += ,$rowArr
@@ -620,7 +637,7 @@ if ($P.filterColumn -gt 0 -and $P.filterCriteria) {
 }
 if ($P.sortColumn -gt 0) {
   $order = if ($P.sortOrder -eq 'desc') { 2 } else { 1 }
-  $keyCell = $rng.Cells.Item(1, $P.sortColumn)
+  $keyCell = $rng.Item(1, $P.sortColumn)
   [void]$rng.Sort($keyCell, $order, $null, $null, 1, $null, 1, 1)
 }
 @{
@@ -658,7 +675,7 @@ if ($rt -eq 'data_bars') {
   $bg = Parse-HexBgr $P.bgColor; if ($null -ne $bg) { $fc.Interior.Color = $bg }
   $fg = Parse-HexBgr $P.fontColor; if ($null -ne $fg) { $fc.Font.Color = $fg }
 } elseif ($rt -eq 'text_contains') {
-  $tl = $rng.Cells.Item(1,1).Address($false,$false)
+  $tl = $rng.Item(1,1).Address($false,$false)
   $needle = ([string]$P.value1).Replace('"','""')
   $fc = $rng.FormatConditions.Add(2, $null, "=ISNUMBER(SEARCH(""$needle"",$tl))")
   $bg = Parse-HexBgr $P.bgColor; if ($null -ne $bg) { $fc.Interior.Color = $bg }
@@ -747,52 +764,133 @@ if ($P.title) {
     return { action: "excelTool (insert_chart)", ...res };
   }
 
+  if (op === "list_headers") {
+    const res = await runExcelComPs({ sourceRange: p.range || p.sourceRange || "", sheetName: p.sheetName || "" }, `
+$xl = Get-ActiveExcel $false
+$sh = Resolve-Sheet $xl $P.sheetName
+$rng = if ($P.sourceRange) { $sh.Range($P.sourceRange).CurrentRegion } else { $sh.UsedRange.CurrentRegion }
+$hdr = @()
+for ($c = 1; $c -le $rng.Columns.Count; $c++) { $hdr += [string]$rng.Item(1, $c).Text }
+@{
+  ok = $true
+  sheet = $sh.Name
+  range = $rng.Address($false, $false)
+  rows = [int]($rng.Rows.Count - 1)
+  headers = $hdr
+} | ConvertTo-Json -Compress
+`);
+    return { action: "excelTool (list_headers)", ...res };
+  }
+
   if (op === "create_pivot") {
+    // 1. Read the real headers of the source block, so every field name is checked before Excel is touched.
+    const info = await runExcelComPs({ sourceRange: p.sourceRange || p.range || "", sheetName: p.sheetName || "" }, `
+$xl = Get-ActiveExcel $false
+$sh = Resolve-Sheet $xl $P.sheetName
+$rng = if ($P.sourceRange) { $sh.Range($P.sourceRange).CurrentRegion } else { $sh.UsedRange.CurrentRegion }
+$hdr = @()
+for ($c = 1; $c -le $rng.Columns.Count; $c++) { $hdr += [string]$rng.Item(1, $c).Text }
+@{ ok = $true; sheet = $sh.Name; range = $rng.Address($false, $false); headers = $hdr; rows = [int]($rng.Rows.Count - 1) } | ConvertTo-Json -Compress
+`);
+    const headers = (info.headers || []).map((h) => String(h));
+    if (!headers.length || headers.every((h) => !h.trim())) {
+      throw new Error("Pivot source has no headers in row 1. Add column titles first, then retry.");
+    }
+    if ((info.rows || 0) < 1) throw new Error("Pivot source has a header but no data rows.");
+
+    // 2. Map every requested field to a real header (case and spacing do not matter).
+    const rowFields = (Array.isArray(p.rowFields) ? p.rowFields : []).map((f) => resolveField(f, headers, "row"));
+    const columnFields = (Array.isArray(p.columnFields) ? p.columnFields : []).map((f) => resolveField(f, headers, "column"));
+    const valueFields = (Array.isArray(p.valueFields) ? p.valueFields : []).map((vf) => {
+      const name = resolveField(vf, headers, "value");
+      const func = typeof vf === "object" && vf?.func ? String(vf.func).toLowerCase() : "sum";
+      return { field: name, func };
+    });
+    if (!rowFields.length && !valueFields.length) {
+      throw new Error("Pivot needs at least one row field or one value field.");
+    }
+
+    const aggCode = (f) => ({ sum: -4157, count: -4112, average: -4106, max: -4136, min: -4139 }[f] ?? -4157);
+    const aggWord = (f) => ({ sum: "Sum of", count: "Count of", average: "Average of", max: "Max of", min: "Min of" }[f] ?? "Sum of");
+
     const res = await runExcelComPs({
-      sourceRange: p.sourceRange || p.range || "",
+      sourceRange: info.range,
+      sheetName: info.sheet,
       destSheet: p.destSheet || "PivotSummary",
       destCell: p.destCell || "A3",
-      rowFields: Array.isArray(p.rowFields) ? p.rowFields : [],
-      columnFields: Array.isArray(p.columnFields) ? p.columnFields : [],
-      valueFields: Array.isArray(p.valueFields) ? p.valueFields : [],
-      sheetName: p.sheetName || "",
+      rowFields,
+      columnFields,
+      valueFields: valueFields.map((v) => ({ field: v.field, agg: aggCode(v.func), label: aggWord(v.func) })),
     }, `
 $xl = Get-ActiveExcel $false
 $wb = $xl.ActiveWorkbook
 $srcSheet = Resolve-Sheet $xl $P.sheetName
-$srcRng = if ($P.sourceRange) { $srcSheet.Range($P.sourceRange) } else { $srcSheet.UsedRange }
+$srcRng = $srcSheet.Range($P.sourceRange)
 $destSh = $null
 foreach ($s in $wb.Worksheets) { if ($s.Name -eq $P.destSheet) { $destSh = $s; break } }
-if (-not $destSh) {
-  $destSh = $wb.Worksheets.Add()
-  $destSh.Name = $P.destSheet
-}
+if (-not $destSh) { $destSh = $wb.Worksheets.Add(); $destSh.Name = $P.destSheet }
 $destSh.Activate()
-$cache = $wb.PivotCaches().Create(1, $srcRng)
-$pt = $cache.CreatePivotTable($destSh.Range($P.destCell), "DelshivPivot_" + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
-foreach ($rf in $P.rowFields) {
-  $f = $pt.PivotFields([string]$rf)
-  $f.Orientation = 1
-}
-foreach ($cf in $P.columnFields) {
-  $f = $pt.PivotFields([string]$cf)
-  $f.Orientation = 2
-}
+$cache = $wb.PivotCaches().Create(1, $srcRng, 6)
+$name = "DelshivPivot_" + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+$pt = $cache.CreatePivotTable($destSh.Range($P.destCell), $name, $true, 6)
+foreach ($rf in $P.rowFields) { $pt.PivotFields([string]$rf).Orientation = 1 }
+foreach ($cf in $P.columnFields) { $pt.PivotFields([string]$cf).Orientation = 2 }
 foreach ($vf in $P.valueFields) {
-  $fName = if ($vf -is [string]) { $vf } else { [string]$vf.field }
-  $agg = if ($vf -is [string] -or -not $vf.func) { -4157 } elseif ($vf.func -eq 'count') { -4112 } elseif ($vf.func -eq 'average') { -4106 } else { -4157 }
-  $aggLabel = if ($agg -eq -4112) { "Count of" } elseif ($agg -eq -4106) { "Average of" } else { "Sum of" }
-  [void]$pt.AddDataField($pt.PivotFields($fName), "$aggLabel $fName", $agg)
+  $df = $pt.AddDataField($pt.PivotFields([string]$vf.field), "$($vf.label) $($vf.field)", [int]$vf.agg)
 }
-[void]$destSh.UsedRange.EntireColumn.AutoFit()
+$pt.RefreshTable() | Out-Null
+[void]$destSh.Columns.AutoFit()
 @{
   ok = $true
   pivotName = $pt.Name
   destSheet = $destSh.Name
   sourceRange = $srcRng.Address($false, $false)
-} | ConvertTo-Json -Compress
+  rowFields = $P.rowFields
+  columnFields = $P.columnFields
+  valueFields = @($P.valueFields | ForEach-Object { "$($_.label) $($_.field)" })
+} | ConvertTo-Json -Compress -Depth 4
 `);
     return { action: "excelTool (create_pivot)", ...res };
+  }
+
+  if (op === "run_steps") {
+    // Run an ordered chain of excelTool operations in one command. Stops at the first failure by default,
+    // and reports exactly which step succeeded or failed.
+    let steps = p.steps;
+    if (typeof steps === "string") {
+      try { steps = JSON.parse(steps); } catch { throw new Error("run_steps: 'steps' must be a JSON array of operations."); }
+    }
+    if (!Array.isArray(steps) || !steps.length) throw new Error("run_steps needs a non-empty 'steps' array.");
+    if (steps.length > 40) throw new Error("run_steps allows at most 40 steps per call.");
+    const stopOnError = p.stopOnError !== false;
+    const results = [];
+    for (let i = 0; i < steps.length; i++) {
+      const s = steps[i] && typeof steps[i] === "object" ? steps[i] : {};
+      const stepOp = String(s.operation || s.op || "").toLowerCase().trim();
+      if (stepOp === "run_steps") {
+        results.push({ step: i + 1, operation: stepOp, ok: false, error: "Nested run_steps is not allowed." });
+        if (stopOnError) break;
+        continue;
+      }
+      try {
+        const r = await excelTool({ ...s, resolvePath: p.resolvePath });
+        const ok = r?.ok !== false;
+        results.push({ step: i + 1, operation: stepOp, ok, result: r });
+        if (!ok && stopOnError) break;
+      } catch (err) {
+        results.push({ step: i + 1, operation: stepOp, ok: false, error: err?.message || String(err) });
+        if (stopOnError) break;
+      }
+    }
+    const done = results.filter((r) => r.ok).length;
+    return {
+      ok: done === steps.length,
+      action: "excelTool (run_steps)",
+      completed: done,
+      total: steps.length,
+      stoppedAt: results.find((r) => !r.ok)?.step ?? null,
+      results,
+    };
   }
 
   if (op === "manage_sheet") {
@@ -930,8 +1028,15 @@ if ($P.hasHeaders) {
 }
 
 if ($P.createTable -and $P.hasHeaders -and $rCount -ge 2) {
-  $tbl = $sh.ListObjects.Add(1, $dataRng, $null, 1)
-  try { $tbl.TableStyle = $P.tableStyle } catch {}
+  # Excel refuses a table that overlaps an existing one; skip the table instead of failing the whole build.
+  $overlap = $false
+  foreach ($lo in $sh.ListObjects) {
+    if ($null -ne $xl.Intersect($lo.Range, $dataRng)) { $overlap = $true; break }
+  }
+  if (-not $overlap) {
+    $tbl = $sh.ListObjects.Add(1, $dataRng, $null, 1)
+    try { $tbl.TableStyle = $P.tableStyle } catch {}
+  }
 }
 
 if ($P.columnFormats) {
