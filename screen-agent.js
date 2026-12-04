@@ -28,14 +28,34 @@ async function observe({ window = null, maxElements = 25 } = {}) {
 }
 
 // Find a visible element or text by name, returning its centre in screen pixels.
+// Tries the exact text first, then the UI element list, so buttons are found even when
+// OCR splits or spells the label differently. When several matches exist, the top-most
+// and largest one is chosen and the count is reported back.
 async function locate(target, window = null) {
-  const found = await findTextOnScreen({ text: target, window }).catch(() => null);
-  const hit = found?.matches?.[0] || found?.results?.[0] || null;
-  if (!hit) return null;
-  const cx = Number(hit.centerX ?? (hit.x + (hit.width || 0) / 2));
-  const cy = Number(hit.centerY ?? (hit.y + (hit.height || 0) / 2));
+  const want = String(target || "").trim();
+  if (!want) return null;
+
+  const found = await findTextOnScreen({ text: want, window }).catch(() => null);
+  if (found?.found && Number.isFinite(found.x) && Number.isFinite(found.y)) {
+    return { x: Math.round(found.x), y: Math.round(found.y), matches: 1, via: "text" };
+  }
+  if (found?.ambiguous && Array.isArray(found.candidates) && found.candidates.length) {
+    const best = [...found.candidates].sort((a, b) => (a.y - b.y) || (b.w * b.h - a.w * a.h))[0];
+    return { x: Math.round(best.x + (best.w || 0) / 2), y: Math.round(best.y + (best.h || 0) / 2), matches: found.candidates.length, via: "text" };
+  }
+
+  const ui = await findUiElements({ maxElements: 40, window }).catch(() => null);
+  const key = want.toLowerCase();
+  const els = (ui?.elements || []).filter((e) => {
+    const label = String(e.text || e.name || e.label || "").toLowerCase();
+    return label && (label === key || label.includes(key));
+  });
+  if (!els.length) return null;
+  const best = els.sort((a, b) => (a.centerY ?? a.y ?? 0) - (b.centerY ?? b.y ?? 0))[0];
+  const cx = Number(best.centerX ?? (best.x + (best.width || 0) / 2));
+  const cy = Number(best.centerY ?? (best.y + (best.height || 0) / 2));
   if (!Number.isFinite(cx) || !Number.isFinite(cy)) return null;
-  return { x: Math.round(cx), y: Math.round(cy) };
+  return { x: Math.round(cx), y: Math.round(cy), matches: els.length, via: "elements" };
 }
 
 async function resolvePoint(p) {
@@ -44,8 +64,8 @@ async function resolvePoint(p) {
   }
   if (p.target) {
     const at = await locate(String(p.target), p.window || null);
-    if (at) return at;
-    throw new Error(`Could not find "${p.target}" on screen.`);
+    if (at) return { x: at.x, y: at.y, matches: at.matches, via: at.via };
+    throw new Error(`Could not find "${p.target}" on screen. Try the exact label as it appears, or observe first to see the list.`);
   }
   throw new Error("Give either x and y, or a target name to click.");
 }
