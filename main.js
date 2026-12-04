@@ -1451,7 +1451,12 @@ export async function manageNotesTool(opts = {}) {
       if (!id || !content) {
         throw new Error("Note 'id' and 'content' are required for update.");
       }
-      const target = store.notes.find((n) => n.id === id || n.title.toLowerCase() === id.toLowerCase());
+      const byId = store.notes.find((n) => n.id === id);
+      const byTitle = store.notes.filter((n) => n.title.toLowerCase() === id.toLowerCase());
+      if (!byId && byTitle.length > 1) {
+        throw new Error(`${byTitle.length} notes are titled "${id}". Use the note id to pick one.`);
+      }
+      const target = byId || byTitle[0];
       if (!target) {
         throw new Error(`Note with id/title "${id}" not found.`);
       }
@@ -1467,7 +1472,12 @@ export async function manageNotesTool(opts = {}) {
       if (!id) {
         throw new Error("Note 'id' or title is required for delete.");
       }
-      const idx = store.notes.findIndex((n) => n.id === id || n.title.toLowerCase() === id.toLowerCase());
+      const byIdIdx = store.notes.findIndex((n) => n.id === id);
+      const titleMatches = store.notes.filter((n) => n.title.toLowerCase() === id.toLowerCase()).length;
+      if (byIdIdx === -1 && titleMatches > 1) {
+        throw new Error(`${titleMatches} notes are titled "${id}". Use the note id to delete the right one.`);
+      }
+      const idx = byIdIdx !== -1 ? byIdIdx : store.notes.findIndex((n) => n.title.toLowerCase() === id.toLowerCase());
       if (idx === -1) {
         throw new Error(`Note "${id}" not found.`);
       }
@@ -2528,9 +2538,16 @@ export async function manageTasksTool(opts = {}) {
       if (!id) {
         throw new Error("Task 'id' or title is required to complete a task.");
       }
-      const task = store.tasks.find(
-        (t) => t.id === id || t.title.toLowerCase().includes(id.toLowerCase())
-      );
+      const byId = store.tasks.find((t) => t.id === id);
+      const exact = store.tasks.filter((t) => t.title.toLowerCase() === id.toLowerCase());
+      const partial = store.tasks.filter((t) => t.title.toLowerCase().includes(id.toLowerCase()));
+      if (!byId && exact.length > 1) {
+        throw new Error(`${exact.length} tasks are titled "${id}". Use the task id to pick one.`);
+      }
+      if (!byId && !exact.length && partial.length > 1) {
+        throw new Error(`${partial.length} tasks match "${id}": ${partial.slice(0, 5).map((t) => t.title).join(", ")}. Say the exact title or id.`);
+      }
+      const task = byId || exact[0] || partial[0];
       if (!task) {
         throw new Error(`Task "${id}" not found.`);
       }
