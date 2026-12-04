@@ -354,8 +354,8 @@
       grid-template-areas:
         "agents  persona chat"
         "agents  persona chat"
-        "news    persona chat"
-        "news    live    chat"
+        "agents  persona chat"
+        "profile live    chat"
         "profile live    chat"
         "profile live    chat";
       overflow: hidden;
@@ -367,8 +367,8 @@
       grid-template-areas:
         "agents  persona chat browser"
         "agents  persona chat browser"
-        "news    persona chat browser"
-        "news    live    chat browser"
+        "agents  persona chat browser"
+        "profile live    chat browser"
         "profile live    chat browser"
         "profile live    chat browser";
     }
@@ -390,7 +390,7 @@
     }
 
     .p-news {
-      grid-area: news
+      grid-area: live
     }
 
     .p-persona {
@@ -414,78 +414,96 @@
     }
 
     .p-profile .profile {
-      gap: 10px;
-      padding: 4px 12px 10px;
+      gap: 12px;
+      padding: 6px 14px 12px;
       align-items: start;
     }
 
     .p-profile .avatar-col {
-      gap: 4px;
-      padding-top: 2px;
+      gap: 6px;
+      padding-top: 4px;
       max-width: 92px;
+      min-width: 0;
     }
 
     .p-profile .avatar {
-      width: 44px;
-      height: 44px;
-      font-size: 18px;
+      width: 66px;
+      height: 66px;
+      font-size: 24px;
     }
 
     .p-profile .avatar::after {
-      inset: -4px;
+      inset: -5px;
     }
 
     .p-profile .uname h2 {
-      font-size: 12.5px;
+      font-size: 14px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      max-width: 90px;
+      max-width: 92px;
     }
 
     .p-profile .uname p {
-      font-size: 9px;
+      font-size: 10px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      max-width: 90px;
+      max-width: 92px;
     }
 
     .p-profile .info {
-      gap: 5px;
+      gap: 8px;
     }
 
     .p-profile .grid2 {
-      gap: 5px;
+      gap: 8px;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      min-width: 0;
+      width: 100%;
+    }
+
+    .p-profile .info {
+      min-width: 0;
+      width: 100%;
     }
 
     .p-profile .kv {
-      padding: 4px 7px;
-      border-radius: 7px;
-    }
-
-    .p-profile .kv span {
-      font-size: 7.5px;
-      letter-spacing: .09em;
-    }
-
-    .p-profile .kv b {
-      font-size: 10.5px;
-    }
-
-    .p-profile .sec-t {
-      display: none;
-    }
-
-    .p-profile .tags {
-      gap: 4px;
-      flex-wrap: nowrap;
+      min-width: 0;
       overflow: hidden;
     }
 
+    .p-profile .kv {
+      padding: 7px 9px;
+      border-radius: 9px;
+    }
+
+    .p-profile .kv span {
+      font-size: 8px;
+      letter-spacing: .06em;
+    }
+
+    .p-profile .kv b {
+      font-size: 12px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .p-profile .sec-t {
+      display: block;
+      font-size: 10px;
+    }
+
+    .p-profile .tags {
+      gap: 6px;
+      flex-wrap: wrap;
+      overflow: visible;
+    }
+
     .p-profile .tag {
-      font-size: 8.5px;
-      padding: 1px 5px;
+      font-size: 11px;
+      padding: 3px 8px;
       white-space: nowrap;
     }
 
@@ -3428,32 +3446,6 @@
       </div>
     </section>
 
-    <!-- ============ LIVE SCREEN SHARING (continuous visual monitoring) ============ -->
-    <section class="panel p-live" id="liveScreenPanel">
-      <style>
-        #liveScreenPanel { min-width:0; min-height:0; display:flex; flex-direction:column; }
-        #liveScreenPanel .ls-video { display:block; flex:1; min-height:90px; width:calc(100% - 24px); margin:0 12px; background:#040911; border:1px solid var(--line); border-radius:10px; object-fit:contain; }
-        #liveScreenPanel .ls-row { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin:6px 0 4px; padding:0 12px; flex-shrink:0; }
-        #liveScreenPanel select { background:rgba(7,18,30,.9); color:inherit; border:1px solid var(--line); border-radius:8px; padding:4px 8px; font:inherit; font-size:11.5px; }
-        #liveScreenPanel .ls-status { font-size:11px; color:var(--muted); line-height:1.4; padding:0 12px 8px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex-shrink:0; }
-        #liveScreenPanel .ls-on { color:#39ff14; }
-      </style>
-      <div class="ph">
-        <div class="label">Live Screen</div>
-        <span class="chip" id="lsChip">OFF</span>
-      </div>
-      <video id="lsVideo" class="ls-video" muted playsinline></video>
-      <div class="ls-row">
-        <select id="lsScreen" aria-label="Screen to share"><option value="0">Loading screens...</option></select>
-        <label style="font-size:11px;display:flex;align-items:center;gap:3px;cursor:pointer;"><input type="checkbox" id="lsAudio"> Audio</label>
-        <label style="font-size:11px;display:flex;align-items:center;gap:3px;cursor:pointer;"><input type="checkbox" id="lsSmart" checked> Smart Vision</label>
-        <button type="button" class="ibtn" id="lsStart">▶ Start</button>
-        <button type="button" class="ibtn" id="lsStop" disabled>■ Stop</button>
-        <button type="button" class="ibtn" id="lsSnap" disabled>📸 Snapshot</button>
-      </div>
-      <div class="ls-status" id="lsStatus">Share your screen to watch activity live. Nothing is shared until you press Start.</div>
-    </section>
-    <script src="live-screen.js" defer></script>
 
     <!-- ============ HEADLINES NEWS (LIVE WEB SEARCH) ============ -->
     <section class="panel p-news">

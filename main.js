@@ -45,6 +45,7 @@ import { createMemoryDb } from "./memory-db.js";
 import { runAutonomousCodingAgent, validateCodeSyntax, CLAUDE_MODELS } from "./src/coding/codingAgent.js";
 import { excelTool } from "./src/tools/excelTool.js";
 import { screenAgentTool } from "./screen-agent.js";
+import { showScanOverlay, hideScanOverlay } from "./scan-overlay.js";
 import { ensureDebugChrome, browserElements, browserClick, browserType } from "./src/browser/cdpBrowser.js";
 import { sendEmailTool } from "./gmail-tool.js";
 import errorLogger from "./src/healing/errorLogger.js";
@@ -3524,7 +3525,12 @@ async function executeToolRaw(payload = {}) {
       return await excelTool({ ...payload, resolvePath: resolveFilePath });
     }
     if (tool === "screenAgent" || tool === "screen_agent" || tool === "screen") {
-      return await screenAgentTool(payload);
+      showScanOverlay(BrowserWindow, screen);
+      try {
+        return await screenAgentTool(payload);
+      } finally {
+        hideScanOverlay();
+      }
     }
     if (tool === "systemHealth" || tool === "system_health") {
       return await systemHealthTool(payload);
