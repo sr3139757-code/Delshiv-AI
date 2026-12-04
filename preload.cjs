@@ -105,7 +105,6 @@ contextBridge.exposeInMainWorld("delshivHost", {
   memory: (opts = {}) => ipcRenderer.invoke("delshiv:memory", opts),
   queryDocument: (opts = {}) => ipcRenderer.invoke("delshiv:query-document", opts),
   manageWindows: (opts = {}) => ipcRenderer.invoke("delshiv:manage-windows", opts),
-  automateInput: (opts = {}) => ipcRenderer.invoke("delshiv:automate-input", opts),
   memoryAutoExtract: (opts = {}) => ipcRenderer.invoke("delshiv:memory-auto-extract", opts),
   chatSearch: (opts = {}) => ipcRenderer.invoke("delshiv:chat-search", opts),
   memoryRetrieve: (opts = {}) => ipcRenderer.invoke("delshiv:memory-retrieve", opts),

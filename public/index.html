@@ -6019,51 +6019,26 @@
         }
       },
       {
-        name: "automateInput",
-        description: "Human-like Auto Mouse & Auto Typing automation. Executes IMMEDIATELY on BOSS's UI/shortcut commands without asking permission (still refuses password/OTP/PIN/card fields). Supports UIA/OCR/template element clicking (click_element, type_into_element, wait_for_element), smooth mouse moves, click with x/y, scroll, drag, ASCII/Unicode typing, hotkeys (ctrl+l, enter, tab), clear_field, and corner failsafe.",
+        name: "screenAgent",
+        description: "Screen agent: looks at the screen, acts, and looks again. operation=observe takes a screenshot and lists visible UI elements with coordinates. click, double_click, right_click (use x and y, or target = visible text to find on screen), type (text), press (keys like ctrl+s, enter), scroll (amount), drag (x1,y1,x2,y2), wait (ms). Every action returns the screen state after it. run_steps runs an ordered list of these in one call (steps array, max 12) and stops at the first failure. Click only when BOSS asks to click, press, open or activate something.",
         parameters: {
           type: "OBJECT",
           properties: {
-            confirmed: { type: "BOOLEAN", description: "Optional; set true when executing BOSS's command directly" },
-            operation: { type: "STRING", description: "move, move_to_element (moves the cursor onto a visible element and does NOT click; use when BOSS says move/point/hover to something), click, double_click, scroll, drag, type, hotkey, press_keys, clear_field, click_element, type_into_element, wait_for_element, stop, or reset_stop. Click only when BOSS explicitly asks to click/press/open/activate." },
-            target: { type: "STRING", description: "Template name (in assets/templates/) or visible UI text for click_element / type_into_element / wait_for_element" },
-            templateName: { type: "STRING", description: "Saved template PNG name in assets/templates/ (optional)" },
-            window: { type: "STRING", description: "Target window title substring to scope capture & coordinates (optional)" },
-            threshold: { type: "NUMBER", description: "Template match threshold 0.1-1.0 (default 0.85)" },
-            expectTemplate: { type: "STRING", description: "Optional template name expected after click for post-action verification" },
-            expectText: { type: "STRING", description: "Optional text expected after click for post-action verification" },
-            timeout: { type: "NUMBER", description: "Wait timeout in seconds for wait_for_element (default 5.0)" },
+            operation: { type: "STRING", description: "observe, click, double_click, right_click, type, press, scroll, drag, wait, or run_steps" },
+            window: { type: "STRING", description: "Optional window title substring to limit the capture" },
+            target: { type: "STRING", description: "Visible text to find and click, e.g. 'Save'" },
             x: { type: "NUMBER", description: "Screen X coordinate" },
             y: { type: "NUMBER", description: "Screen Y coordinate" },
             x1: { type: "NUMBER", description: "Drag start X" },
             y1: { type: "NUMBER", description: "Drag start Y" },
             x2: { type: "NUMBER", description: "Drag end X" },
             y2: { type: "NUMBER", description: "Drag end Y" },
-            amount: { type: "NUMBER", description: "Scroll ticks (positive=up, negative=down)" },
-            duration: { type: "NUMBER", description: "Move/drag duration in seconds (default 0.4)" },
-            interval: { type: "NUMBER", description: "Typing interval in seconds (0.03 to 0.10)" },
-            button: { type: "STRING", description: "left, right, or middle" },
-            clicks: { type: "NUMBER", description: "1 or 2" },
-            text: { type: "STRING", description: "Text to type (max 2000 chars per chunk; refuses password/OTP/PIN/card fields)" },
-            keys: { type: "STRING", description: "Hotkey like ctrl+s, alt+tab, enter" }
-          },
-          required: ["operation"]
-        }
-      },
-      {
-        name: "analyzeScreen",
-        description: "Real-Time Live Screen Scanner (UIA + CV + OCR): read the continuously updated live screen map ('live_state'), force an immediate scan ('scan_now'), toggle background scanning ('start_live_scan'/'stop_live_scan'), summarize foreground screen ('describe'), locate a saved template ('find_template'), find OCR text ('find_text'), wait for an element ('wait_for_element'), or list real clickable/typeable UI elements with exact coordinates ('find_ui_elements').",
-        parameters: {
-          type: "OBJECT",
-          properties: {
-            operation: { type: "STRING", description: "live_state, scan_now, start_live_scan, stop_live_scan, describe, find_template, find_text, wait_for_element, find_ui_elements, or capture" },
-            templateName: { type: "STRING", description: "Saved template name in assets/templates/ for find_template / wait_for_element" },
-            templatePath: { type: "STRING", description: "Path to button/icon template image for find_template" },
-            window: { type: "STRING", description: "Optional window title substring to scope capture" },
-            threshold: { type: "NUMBER", description: "Match threshold 0.1-1.0 (default 0.85)" },
-            timeout: { type: "NUMBER", description: "Wait timeout in seconds for wait_for_element (default 5.0)" },
-            text: { type: "STRING", description: "Text to locate on screen for find_text / wait_for_element" },
-            limit: { type: "NUMBER", description: "Max UI elements to return (up to 20)" }
+            amount: { type: "NUMBER", description: "Scroll ticks (positive up, negative down)" },
+            text: { type: "STRING", description: "Text to type (refuses password, OTP, PIN or card fields)" },
+            keys: { type: "STRING", description: "Key or shortcut, e.g. ctrl+s, enter, tab" },
+            ms: { type: "NUMBER", description: "Wait time in milliseconds" },
+            maxElements: { type: "NUMBER", description: "Max UI elements to return for observe" },
+            steps: { type: "ARRAY", items: { type: "OBJECT" }, description: "For run_steps: ordered list of {op, ...} objects" }
           },
           required: ["operation"]
         }

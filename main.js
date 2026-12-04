@@ -44,6 +44,7 @@ import { buildStoreLaunchPs, findInstalledAppFast, normalizeAppTarget } from "./
 import { createMemoryDb } from "./memory-db.js";
 import { runAutonomousCodingAgent, validateCodeSyntax, CLAUDE_MODELS } from "./src/coding/codingAgent.js";
 import { excelTool } from "./src/tools/excelTool.js";
+import { screenAgentTool } from "./screen-agent.js";
 import { ensureDebugChrome, browserElements, browserClick, browserType } from "./src/browser/cdpBrowser.js";
 import { sendEmailTool } from "./gmail-tool.js";
 import errorLogger from "./src/healing/errorLogger.js";
@@ -3522,6 +3523,9 @@ async function executeToolRaw(payload = {}) {
     if (tool === "excelTool" || tool === "excel_tool" || tool === "excel") {
       return await excelTool({ ...payload, resolvePath: resolveFilePath });
     }
+    if (tool === "screenAgent" || tool === "screen_agent" || tool === "screen") {
+      return await screenAgentTool(payload);
+    }
     if (tool === "systemHealth" || tool === "system_health") {
       return await systemHealthTool(payload);
     }
@@ -3533,55 +3537,6 @@ async function executeToolRaw(payload = {}) {
     }
     if (tool === "extractTextFromImage" || tool === "ocr") {
       return await extractTextFromImage({ filePath: payload.filePath || payload.path || target, resolvePath: resolveFilePath });
-    }
-    if (tool === "analyzeScreen" || tool === "analyze_screen") {
-      const op = String(payload.operation || "describe").toLowerCase().trim();
-      if (op === "live_state" || op === "live" || op === "status") {
-        return await getLiveScreenState({ maxAgeMs: Number(payload.maxAgeMs) || 3000, window: payload.window || null });
-      }
-      if (op === "scan_now" || op === "scan") {
-        return await scanScreenNow({ window: payload.window || null, maxElements: payload.limit || payload.maxElements || 25 });
-      }
-      if (op === "start_live_scan") {
-        return startLiveScreenScan({ intervalMs: payload.intervalMs || 3000 });
-      }
-      if (op === "stop_live_scan") {
-        return stopLiveScreenScan();
-      }
-      if (op === "find_template" || op === "find_on_screen") {
-        return await findOnScreen({
-          templateName: payload.templateName || "",
-          templatePath: payload.templatePath || payload.path || target,
-          window: payload.window || null,
-          threshold: payload.threshold,
-        });
-      }
-      if (op === "find_text" || op === "find_text_on_screen") {
-        return await findTextOnScreen({ text: payload.text || payload.query || target, window: payload.window || null });
-      }
-      if (op === "wait_for_element") {
-        return await waitForElement({
-          templateName: payload.templateName || payload.templatePath || "",
-          text: payload.text || payload.query || target || "",
-          window: payload.window || null,
-          timeout: payload.timeout,
-          threshold: payload.threshold,
-        });
-      }
-      if (op === "find_ui_elements" || op === "elements") {
-        return await findUiElements({ maxElements: payload.limit || payload.maxElements, window: payload.window || null });
-      }
-      if (op === "capture") {
-        const cap = await captureScreen({ window: payload.window || null, region: payload.region, saveToTemp: Boolean(payload.saveToTemp) });
-        if (!cap.saveToTemp) cap.cleanup?.();
-        return { ok: cap.ok, action: "analyzeScreen (capture)", width: cap.width, height: cap.height, origin: cap.origin || null, tempPath: cap.tempPath || null, error: cap.error || null };
-      }
-      return await describeScreen();
-    }
-    if (tool === "automateInput" || tool === "automate_input") {
-      const out = await automateInput(payload);
-      if (out?.ok) scanScreenNow().catch(() => {});
-      return out;
     }
     if (tool === "searchCode" || tool === "search_code") {
       const q = String(payload.query || payload.target || "").trim();
@@ -4995,7 +4950,6 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
   ipcMain.handle("delshiv:memory", requireAuth(async (_evt, opts = {}) => await memoryTool(opts && typeof opts === "object" ? opts : {})));
   ipcMain.handle("delshiv:query-document", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "queryDocument" })));
   ipcMain.handle("delshiv:manage-windows", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "manageWindows" })));
-  ipcMain.handle("delshiv:automate-input", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "automateInput" })));
   ipcMain.handle("delshiv:excel-tool", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "excelTool" })));
   ipcMain.handle("delshiv:quickbar-hide", () => {
     if (quickBarWin && !quickBarWin.isDestroyed()) quickBarWin.hide();
