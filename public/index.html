@@ -7063,7 +7063,16 @@
             }
           }
           const sep = turnUserText && !/\s$/.test(turnUserText) && !/^\s/.test(chunk) ? " " : "";
-          turnUserText += sep + chunk;
+          const rawJoined = turnUserText + sep + chunk;
+          turnUserText = correctTranscript(rawJoined);
+          if (turnUserText !== rawJoined && liveWs && liveWs.readyState === WebSocket.OPEN) {
+            // Tell the model the corrected wording so it answers what was meant, not the misheard word.
+            try {
+              liveWs.send(JSON.stringify({
+                clientContent: { turns: [{ role: "user", parts: [{ text: `[Transcript correction: the speaker's words were "${turnUserText}"]` }] }], turnComplete: false }
+              }));
+            } catch { /* non-fatal */ }
+          }
           updateLiveBubble("user", turnUserText);
         }
       }
@@ -7303,6 +7312,28 @@
           }
         };
       });
+    }
+
+    // Transcript correction: fixes words the live speech capture commonly mishears.
+    // Built-in pairs cover product names; the user can add pairs in the corrections list
+    // (stored locally). Only whole-word, case-insensitive matches are changed.
+    const BUILTIN_TRANSCRIPT_FIXES = [
+      ["del shiv", "Delshiv"], ["del shive", "Delshiv"], ["dell shiv", "Delshiv"], ["dell show", "Delshiv"],
+      ["jarvis", "Jarvis"], ["jarwis", "Jarvis"], ["service ai", "Delshiv AI"],
+      ["excel sheet", "Excel sheet"], ["gemini", "Gemini"],
+    ];
+    function loadTranscriptFixes() {
+      let user = [];
+      try { user = JSON.parse(localStorage.getItem("delshivTranscriptFixes") || "[]"); } catch { user = []; }
+      return [...user.filter((p) => Array.isArray(p) && p[0] && p[1]), ...BUILTIN_TRANSCRIPT_FIXES];
+    }
+    function correctTranscript(text) {
+      let out = String(text || "");
+      for (const [wrong, right] of loadTranscriptFixes()) {
+        const re = new RegExp(`(^|[^\\p{L}\\p{N}])${wrong.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[^\\p{L}\\p{N}])`, "giu");
+        out = out.replace(re, (m, pre) => pre + right);
+      }
+      return out;
     }
 
     let liveReconnectTimer = null;
