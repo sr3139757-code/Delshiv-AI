@@ -49,13 +49,6 @@ import { guardCommand, shapeOutput } from "./src/tools/commandGuard.js";
 import { guardProcessStop } from "./src/tools/systemGuard.js";
 import { configureFileTools,readFileTool, writeFileTool, editFileTool, globFilesTool, searchFilesTool, movePathTool, renamePathTool, copyPathTool } from "./src/tools/fileTools.js";
 
-configureFileTools({
-  resolvePath: (p, cwd) => resolveFilePath(p, cwd),
-  primaryDirs: () => getAllSpecialUserDirs(),
-  workspaceDir: __dirname,
-  logError: (action, err, meta) => logBackendError(action, err, meta),
-  nameSearch: (o) => osSearchFiles({ ...o, primaryDirs: getAllSpecialUserDirs(), workspaceDir: __dirname }),
-});
 import { showScanOverlay, hideScanOverlay } from "./scan-overlay.js";
 import { ensureDebugChrome, browserElements, browserClick, browserType } from "./src/browser/cdpBrowser.js";
 import { sendEmailTool } from "./gmail-tool.js";
@@ -226,6 +219,15 @@ export function getBackgroundPool() {
 }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// File tools need helpers that exist only after this point, so they are wired here.
+configureFileTools({
+  resolvePath: (p, cwd) => resolveFilePath(p, cwd),
+  primaryDirs: () => getAllSpecialUserDirs(),
+  workspaceDir: __dirname,
+  logError: (action, err, meta) => logBackendError(action, err, meta),
+  nameSearch: (o) => osSearchFiles({ ...o, primaryDirs: getAllSpecialUserDirs(), workspaceDir: __dirname }),
+});
 if (!__dirname.includes(".asar")) {
   try { process.chdir(__dirname); } catch { /* ignore */ }
 }
