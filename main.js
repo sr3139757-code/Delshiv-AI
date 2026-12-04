@@ -45,7 +45,8 @@ import { createMemoryDb } from "./memory-db.js";
 import { runAutonomousCodingAgent, validateCodeSyntax, CLAUDE_MODELS } from "./src/coding/codingAgent.js";
 import { excelTool } from "./src/tools/excelTool.js";
 import { screenAgentTool } from "./screen-agent.js";
-import { configureFileTools, readFileTool, writeFileTool, editFileTool, globFilesTool, searchFilesTool, movePathTool, renamePathTool, copyPathTool } from "./src/tools/fileTools.js";
+import { guardCommand, shapeOutput } from "./src/tools/commandGuard.js";
+import { configureFileTools,readFileTool, writeFileTool, editFileTool, globFilesTool, searchFilesTool, movePathTool, renamePathTool, copyPathTool } from "./src/tools/fileTools.js";
 
 configureFileTools({
   resolvePath: (p, cwd) => resolveFilePath(p, cwd),
@@ -2963,7 +2964,12 @@ async function executeToolRaw(payload = {}) {
       return await captureScreenTool();
     }
     if (tool === "runCommand" || tool === "run_command" || tool === "powershell") {
-      return await runCommandTool({ ...payload, command: payload.command || target });
+      const command = payload.command || target;
+      const guard = guardCommand(command);
+      if (!guard.ok) return { ok: false, action: "runCommand (blocked)", command, blocked: true, error: guard.error };
+      const out = await runCommandTool({ ...payload, command });
+      const shaped = shapeOutput(out.stdout);
+      return { ...out, stdout: shaped.text, outputTruncated: shaped.truncated, outputChars: shaped.totalChars };
     }
     if (tool === "createFolder" || tool === "create_folder") {
       return await createFolderTool({ ...payload, folderName: payload.folderName || target, rawText });
