@@ -1,6 +1,7 @@
 // System Health & Network/Port Inspector for Delshiv AI (Windows PowerShell + Node os).
 import os from "os";
 import { runPowerShell } from "./shared-utils.js";
+import { guardProcessStop } from "./src/tools/systemGuard.js";
 
 const CRITICAL_PROCESSES = new Set([
   "system", "idle", "csrss", "wininit", "winlogon", "lsass", "smss", "services", "svchost", "dwm", "explorer", "electron",
@@ -186,10 +187,20 @@ export async function freePort(port) {
   if (!conns.length) throw new Error(`No process is listening on port ${p}.`);
   const pids = [...new Set(conns.map((c) => c.OwningProcess).filter((id) => Number.isInteger(id) && id > 4 && id !== process.pid))];
   if (!pids.length) throw new Error(`Port ${p} is owned by a protected system process.`);
+  const killed = [];
+  const refused = [];
   for (const id of pids) {
+    let name = "";
+    try {
+      name = String(await runPowerShell(`(Get-Process -Id ${id} -ErrorAction Stop).ProcessName`, { timeout: 5000 })).trim();
+    } catch { /* process may have exited already */ }
+    const g = guardProcessStop({ pid: id, name, ownPid: process.pid });
+    if (!g.ok) { refused.push({ pid: id, name, reason: g.error }); continue; }
     await killProcess({ pid: id });
+    killed.push(id);
   }
-  return { port: p, killedPids: pids };
+  if (!killed.length) throw new Error(`Nothing was stopped on port ${p}. ${refused.map((r) => r.reason).join(" ")}`);
+  return { port: p, killedPids: killed, refused };
 }
 
 export async function pingHost(host = "8.8.8.8") {

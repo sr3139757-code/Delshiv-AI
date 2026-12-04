@@ -46,6 +46,7 @@ import { runAutonomousCodingAgent, validateCodeSyntax, CLAUDE_MODELS } from "./s
 import { excelTool } from "./src/tools/excelTool.js";
 import { screenAgentTool } from "./screen-agent.js";
 import { guardCommand, shapeOutput } from "./src/tools/commandGuard.js";
+import { guardProcessStop } from "./src/tools/systemGuard.js";
 import { configureFileTools,readFileTool, writeFileTool, editFileTool, globFilesTool, searchFilesTool, movePathTool, renamePathTool, copyPathTool } from "./src/tools/fileTools.js";
 
 configureFileTools({
@@ -1981,6 +1982,8 @@ export async function systemHealthTool(opts = {}) {
       return { ok: true, action: actionName, processes, message: `Top ${processes.length} process(es) by RAM.` };
     }
     if (op === "kill") {
+      const g = guardProcessStop({ pid: opts.pid, name: opts.processName || opts.target, ownPid: process.pid });
+      if (!g.ok) return { ok: false, action: actionName, blocked: true, error: g.error };
       const res = await killProcess({ pid: opts.pid, processName: opts.processName || opts.target });
       return { ok: true, action: actionName, ...res, message: `Stopped ${res.killed}.` };
     }
