@@ -11,7 +11,7 @@
 [![Electron](https://img.shields.io/badge/Electron-35.x-6366f1?style=for-the-badge&logo=electron)](https://www.electronjs.org/)
 [![License](https://img.shields.io/badge/license-ISC-10b981?style=for-the-badge)](LICENSE)
 
-[⬇️ Download Windows Installer (.exe)](https://github.com/sr3139757-code/Delshiv-AI/releases/tag/v1.0.1) • [🚀 Quick Start](#-quick-start) • [🛠️ Features](#-key-features)
+[⬇️ Download Windows Installer (.exe)](https://github.com/sr3139757-code/Delshiv-AI/releases/download/v1.0.1/Delshiv-AI-Setup-1.0.1.exe) • [🚀 Quick Start](#-quick-start) • [🛠️ Features](#-key-features)
 
 </div>
 
@@ -32,7 +32,7 @@
 
 Download the latest Windows installer directly from Releases:
 
-- **[Delshiv AI Setup 1.0.1.exe](https://github.com/sr3139757-code/Delshiv-AI/releases/tag/v1.0.1)**
+- **[Delshiv-AI-Setup-1.0.1.exe](https://github.com/sr3139757-code/Delshiv-AI/releases/download/v1.0.1/Delshiv-AI-Setup-1.0.1.exe)** (Direct Download)
 
 ---
 
