@@ -23,7 +23,7 @@ import { createMacroStore, buildBriefingText } from "./automation.js";
 import { resolveTargetDir, findDuplicates, planOrganize, applyOrganize, undoOrganize } from "./file-organizer.js";
 import { createMemoryStore } from "./memory-store.js";
 import { queryDocument } from "./document-qa.js";
-import { manageWindows, automateInput, waitForElement } from "./window-automation.js";
+import { manageWindows, automateInput, waitForElement, stopAutomation } from "./window-automation.js";
 import { getSystemHealthSummary, listProcesses, killProcess, listListeningPorts, freePort, pingHost } from "./system-health.js";
 import { createRuleEngine } from "./rule-engine.js";
 import { extractTextFromImage, captureScreen, findOnScreen, findTextOnScreen, findUiElements, describeScreen, scanScreenNow, startLiveScreenScan, stopLiveScreenScan, getLiveScreenState } from "./windows-ocr.js";
@@ -44,6 +44,8 @@ import { buildStoreLaunchPs, findInstalledAppFast, normalizeAppTarget } from "./
 import { createMemoryDb } from "./memory-db.js";
 import { runAutonomousCodingAgent, validateCodeSyntax, CLAUDE_MODELS } from "./src/coding/codingAgent.js";
 import { excelTool } from "./src/tools/excelTool.js";
+import { createWellbeing } from "./src/tools/wellbeing.js";
+import { createBackupService } from "./src/tools/backup-service.js";
 import { screenAgentTool } from "./screen-agent.js";
 import { guardCommand, shapeOutput } from "./src/tools/commandGuard.js";
 import { guardProcessStop } from "./src/tools/systemGuard.js";
@@ -779,6 +781,19 @@ function sendToolStream({ command, chunk }) {
   }
 }
 
+const activeChildProcesses = new Set();
+
+function killChildProcessTree(child) {
+  if (!child) return;
+  try {
+    if (child.pid && process.platform === "win32") {
+      execFile("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
+    } else {
+      child.kill("SIGKILL");
+    }
+  } catch { /* ignore */ }
+}
+
 /**
  * Runs a process like execFile, but forwards stdout chunks as they arrive.
  * Calls cb(err, stdout, stderr) exactly once, with err.code set to the exit code on failure.
@@ -789,16 +804,18 @@ function spawnStreamed(file, args, { cwd, timeoutMs = 15000, onChunk = null } = 
   let stderr = "";
   let finished = false;
   let timer = null;
+  let child;
   const finish = (err) => {
     if (finished) return;
     finished = true;
     if (timer) clearTimeout(timer);
+    if (child) activeChildProcesses.delete(child);
     cb(err || null, stdout, stderr);
   };
 
-  let child;
   try {
     child = spawn(file, args, { cwd, windowsHide: true });
+    activeChildProcesses.add(child);
   } catch (err) {
     finish(err);
     return;
@@ -1505,6 +1522,8 @@ export async function manageNotesTool(opts = {}) {
 //  SCHEDULER TOOL (scheduleTask) — persistent reminders / recurring jobs
 // ─────────────────────────────────────────────────────────────
 let scheduler = null;
+let wellbeing = null;
+let backupService = null;
 
 function showDesktopNotification(title, body) {
   try {
@@ -2815,6 +2834,7 @@ export async function captureScreenTool() {
 // the model (confirmed=true, __userApproved) are never trusted, and the renderer cannot answer
 // this dialog. Requests are queued so that two dialogs never stack.
 let approvalQueue = Promise.resolve();
+const pendingApprovalResolvers = new Set();
 
 function requestUserApproval({ tool, reason = "", detail = "", target = "" } = {}) {
   const run = async () => {
@@ -2836,7 +2856,18 @@ function requestUserApproval({ tool, reason = "", detail = "", target = "" } = {
       ].filter(Boolean).join("\n"),
     };
     try {
-      const res = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+      const res = await new Promise((resolve) => {
+        const cancelFn = () => resolve({ response: 1, cancelled: true });
+        pendingApprovalResolvers.add(cancelFn);
+        const p = parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options);
+        p.then((r) => {
+          pendingApprovalResolvers.delete(cancelFn);
+          resolve(r);
+        }).catch(() => {
+          pendingApprovalResolvers.delete(cancelFn);
+          resolve({ response: 1 });
+        });
+      });
       return res.response === 0;
     } catch (err) {
       logBackendError("requestUserApproval", err, { source: "main.js:approval" });
@@ -2896,15 +2927,84 @@ function startFileIndexing() {
   }
 }
 
-// Every tool call passes through here: risk check → (optional) user approval → execute → activity log.
+// Global Task/Tool Cancellation Layer — stops all active foreground tools, child processes, automation, and background workers.
+let taskStopEpoch = 0;
+let nextToolRunSeq = 0;
+const activeToolRuns = new Map();
+
+function stopAllActiveTasks(reason = "Task stopped by user.") {
+  taskStopEpoch += 1;
+  const cleanReason = String(reason || "Task stopped by user.");
+  let stoppedForeground = 0;
+  for (const [, entry] of activeToolRuns) {
+    stoppedForeground += 1;
+    try {
+      if (!entry.controller.signal.aborted) {
+        entry.controller.abort(new Error(cleanReason));
+      }
+    } catch { /* ignore */ }
+  }
+  for (const child of Array.from(activeChildProcesses)) {
+    killChildProcessTree(child);
+  }
+  for (const cancelApproval of Array.from(pendingApprovalResolvers)) {
+    try { cancelApproval(); } catch { /* ignore */ }
+  }
+  try {
+    stopAutomation(cleanReason);
+  } catch { /* ignore */ }
+  let stoppedBackground = 0;
+  try {
+    if (backgroundPool) {
+      const bgRes = backgroundPool.cancelAllTasks();
+      stoppedBackground = Number(bgRes?.cancelledCount || 0);
+    }
+  } catch { /* ignore */ }
+  return {
+    ok: true,
+    action: "stopTask",
+    stopped: true,
+    stoppedForeground,
+    stoppedBackground,
+    epoch: taskStopEpoch,
+    message: stoppedForeground || stoppedBackground
+      ? `Stopped ${stoppedForeground} active tool(s) and ${stoppedBackground} background task(s).`
+      : "All tasks stopped.",
+  };
+}
+
+// Every tool call passes through here: stop-layer → risk check → (optional) user approval → execute → activity log.
 async function handleToolOrCommandExecution(payload = {}) {
   payload = stripApprovalFlags(payload);
   const tool = String(payload.tool || payload.action || "execute_command").trim();
+  const normTool = tool.toLowerCase().replace(/[_-\s]/g, "");
+  if (["stoptask", "stoptasks", "canceltask", "stopalltasks", "emergencystop"].includes(normTool)) {
+    const stopRes = stopAllActiveTasks(payload.reason || "Task stopped by user.");
+    activityLog?.record({ tool: "stopTask", payload, decision: "auto", ok: true, ms: 0 });
+    return stopRes;
+  }
+
   const userCommand = String(payload.rawText || payload.command || payload.query || payload.target || payload.filePath || "").trim();
   if (userCommand) errorLogger.setLastUserCommand(userCommand);
   const started = Date.now();
+  const runEpoch = taskStopEpoch;
+  const runId = ++nextToolRunSeq;
+  const controller = new AbortController();
+  activeToolRuns.set(runId, { tool, startedAt: started, controller });
+
+  const makeStoppedResult = () => ({
+    ok: false,
+    aborted: true,
+    stopped: true,
+    action: tool,
+    error: "Task stopped by user.",
+  });
+
   let decision = "auto";
   try {
+    if (controller.signal.aborted || runEpoch !== taskStopEpoch) {
+      return makeStoppedResult();
+    }
     if (remoteConfigManager && !remoteConfigManager.isToolEnabled(tool)) {
       const msg = `Tool "${tool}" is currently disabled via remote configuration.`;
       activityLog?.record({ tool, payload, decision: "remote-disabled", ok: false, error: msg, ms: 0 });
@@ -2924,6 +3024,10 @@ async function handleToolOrCommandExecution(payload = {}) {
     }
     if (risk.level === "confirm") {
       const approved = await requestUserApproval({ tool, reason: risk.reason, detail: risk.detail, target: userCommand });
+      if (controller.signal.aborted || runEpoch !== taskStopEpoch) {
+        activityLog?.record({ tool, payload, decision: "stopped", ok: false, error: "Task stopped by user.", ms: Date.now() - started });
+        return makeStoppedResult();
+      }
       if (!approved) {
         activityLog?.record({ tool, payload, decision: "user-denied", ok: false, error: "Denied in approval dialog", ms: Date.now() - started });
         return {
@@ -2938,10 +3042,21 @@ async function handleToolOrCommandExecution(payload = {}) {
     }
     const wrappedExecute = errorLogger.wrapToolCall(
       tool,
-      async () => await executeToolRaw(payload),
+      async () => await executeToolRaw({ ...payload, __abortSignal: controller.signal }),
       { getUserCommand: () => userCommand }
     );
-    const res = await wrappedExecute();
+    const abortPromise = new Promise((resolve) => {
+      if (controller.signal.aborted || runEpoch !== taskStopEpoch) {
+        resolve(makeStoppedResult());
+        return;
+      }
+      controller.signal.addEventListener("abort", () => resolve(makeStoppedResult()), { once: true });
+    });
+    const res = await Promise.race([wrappedExecute(), abortPromise]);
+    if (controller.signal.aborted || runEpoch !== taskStopEpoch || res?.aborted) {
+      activityLog?.record({ tool, payload, decision: "stopped", ok: false, error: "Task stopped by user.", ms: Date.now() - started });
+      return makeStoppedResult();
+    }
     activityLog?.record({ tool, payload, decision, ok: Boolean(res?.ok), error: res?.ok ? undefined : res?.error, ms: Date.now() - started });
     // Remember what actually happened, so later replies can refer to past results. Only real successes, no payload data.
     if (res?.ok && memoryDb && typeof memoryDb.saveOrUpdateFact === "function" && !/^(readScreen|read_screen|getToolActivity|systemHealth|webSearch|getErrorLogs|searchFiles|globFiles|readFile|read_file|search_files|glob_files)$/i.test(tool)) {
@@ -2954,12 +3069,18 @@ async function handleToolOrCommandExecution(payload = {}) {
     }
     return res;
   } catch (err) {
+    if (controller.signal.aborted || runEpoch !== taskStopEpoch) {
+      activityLog?.record({ tool, payload, decision: "stopped", ok: false, error: "Task stopped by user.", ms: Date.now() - started });
+      return makeStoppedResult();
+    }
     activityLog?.record({ tool, payload, decision, ok: false, error: err?.message || String(err), ms: Date.now() - started });
     const logEntry = logBackendError(`handleToolOrCommandExecution (${tool})`, err, {
       userCommand,
       _fromErrorLogger: Boolean(err?._alreadyLoggedByErrorLogger),
     });
     return { ok: false, action: tool, error: err?.message || String(err), logEntry };
+  } finally {
+    activeToolRuns.delete(runId);
   }
 }
 
@@ -4012,6 +4133,11 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
     return await handleToolOrCommandExecution(payload && typeof payload === "object" ? payload : {});
   }));
 
+  ipcMain.handle("delshiv:stop-all-tasks", requireAuth((_evt, opts = {}) => {
+    const safeOpts = opts && typeof opts === "object" ? opts : {};
+    return stopAllActiveTasks(safeOpts.reason || "Task stopped by user.");
+  }));
+
   ipcMain.handle("delshiv:run-command", requireAuth(async (_evt, opts = {}) => {
     const base = typeof opts === "string" ? { command: opts } : (opts && typeof opts === "object" ? opts : {});
     return await handleToolOrCommandExecution({ ...base, tool: "runCommand" });
@@ -4239,7 +4365,10 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
     else throw new Error(`Unknown behavior record kind "${a.kind}".`);
     return behavior.getSummary();
   }));
-  ipcMain.handle("delshiv:behavior-summary", guarded("delshiv:behavior-summary", () => behavior.getSummary()));
+  ipcMain.handle("delshiv:wellbeing-status", guarded("delshiv:wellbeing-status", () => (wellbeing ? wellbeing.status() : null)));
+  ipcMain.handle("delshiv:backup-now", guarded("delshiv:backup-now", () => (backupService ? backupService.runNow() : { ok: false, error: "backup not ready" })));
+  ipcMain.handle("delshiv:backup-list", guarded("delshiv:backup-list", () => (backupService ? backupService.list() : [])));
+  ipcMain.handle("delshiv:behavior-summary",guarded("delshiv:behavior-summary", () => behavior.getSummary()));
   ipcMain.handle("delshiv:behavior-reset", guarded("delshiv:behavior-reset", () => { behavior.reset(); return behavior.getSummary(); }));
   ipcMain.handle("delshiv:queue-add", guarded("delshiv:queue-add", (a) => ({ item: offlineQueue.add(a.type || "chat", a), size: offlineQueue.size() })));
   ipcMain.handle("delshiv:queue-list", guarded("delshiv:queue-list", () => ({ items: offlineQueue.list(), size: offlineQueue.size() })));
@@ -4288,6 +4417,19 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
       log: (a, e) => logBackendError(a, e, { source: "focus-mode" }),
     });
     pinGuard = createPinGuard({ filePath: APP_PATHS.pinLock, log: (a, e) => logBackendError(a, e, { source: "pin-guard" }) });
+    wellbeing = createWellbeing({
+      filePath: path.join(APP_PATHS.root, "wellbeing.json"),
+      powerMonitor: electronPkg.powerMonitor,
+      notify: (title, body) => showDesktopNotification(title, body),
+      log: (a, e) => logBackendError(a, e, { source: "wellbeing" }),
+    });
+    wellbeing.start();
+    backupService = createBackupService({
+      rootDir: APP_PATHS.root,
+      backupsDir: APP_PATHS.backups,
+      log: (a, e) => logBackendError(a, e, { source: "backup" }),
+    });
+    backupService.start();
     pluginLoader = createPluginLoader({ dirs: [APP_PATHS.pluginsDir, path.join(__dirname, "plugins")], log: (a, e) => logBackendError(a, e, { source: "plugin-loader" }) });
     void pluginLoader.reload();
   } catch (err) {
@@ -4622,6 +4764,14 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
   ipcMain.handle("delshiv:focus-mode", requireAuth(async (_evt, opts = {}) => await focusModeTool(opts && typeof opts === "object" ? opts : {})));
   ipcMain.handle("delshiv:media-control", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "mediaControl" })));
   ipcMain.handle("delshiv:pin-lock", requireAuth(async (_evt, opts = {}) => await pinLockTool(opts && typeof opts === "object" ? opts : {})));
+  ipcMain.handle("delshiv:startup-pin", async (_evt, opts = {}) => {
+    const clean = opts && typeof opts === "object" ? opts : {};
+    const op = String(clean.operation || "status").toLowerCase().trim();
+    if (!["status", "set", "verify", "unlock"].includes(op)) {
+      return { ok: false, error: "Unsupported startup PIN operation." };
+    }
+    return await pinLockTool({ ...clean, operation: op });
+  });
   ipcMain.handle("delshiv:manage-plugins", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "managePlugins" })));
   ipcMain.handle("delshiv:clean-junk", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "cleanJunk" })));
   ipcMain.handle("delshiv:read-gmail", requireAuth(async (_evt, opts = {}) => await readGmailTool(opts && typeof opts === "object" ? opts : {})));

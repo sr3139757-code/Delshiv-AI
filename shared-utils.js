@@ -135,7 +135,17 @@ export function normalizePowerShellCommand(command) {
 }
 
 /** Runs PowerShell script via UTF-16LE Base64 with UTF-8 console encoding forced. */
-export function runPowerShellDetailed(script, { timeout = 12000, maxBuffer = 4 * 1024 * 1024, cwd } = {}) {
+export function runPowerShellDetailed(script, { timeout = 12000, maxBuffer = 4 * 1024 * 1024, cwd, signal } = {}) {
+  if (signal?.aborted) {
+    return Promise.resolve({
+      ok: false,
+      aborted: true,
+      exitCode: 1,
+      stdout: "",
+      stderr: "",
+      message: "Task stopped by user.",
+    });
+  }
   const psScript = [
     "$ProgressPreference = 'SilentlyContinue';",
     "[Console]::InputEncoding = [System.Text.Encoding]::UTF8;",
@@ -154,11 +164,39 @@ export function runPowerShellDetailed(script, { timeout = 12000, maxBuffer = 4 *
 
   return new Promise((resolve) => {
     const psExe = path.join(process.env.SystemRoot || "C:\\Windows", "System32\\WindowsPowerShell\\v1.0\\powershell.exe");
-    execFile(
+    let settled = false;
+    let child = null;
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      try {
+        if (child?.pid && process.platform === "win32") {
+          execFile("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
+        } else {
+          child?.kill("SIGKILL");
+        }
+      } catch { /* ignore */ }
+      resolve({
+        ok: false,
+        aborted: true,
+        exitCode: 1,
+        stdout: "",
+        stderr: "",
+        message: "Task stopped by user.",
+      });
+    };
+
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+
+    child = execFile(
       fs.existsSync(psExe) ? psExe : "powershell.exe",
       ["-NoProfile", "-NonInteractive", "-InputFormat", "Text", "-OutputFormat", "Text", "-EncodedCommand", encoded],
       execOpts,
       (err, stdout, stderr) => {
+        if (signal) signal.removeEventListener("abort", onAbort);
+        if (settled) return;
+        settled = true;
         const outStr = String(stdout || "").trim();
         const errStr = cleanPowershellStderr(stderr);
         if (err) {
