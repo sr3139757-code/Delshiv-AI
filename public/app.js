@@ -2751,6 +2751,9 @@ async function refreshBehavior() {
 }
 async function trackUserMessage(text) {
   try {
+    if (window.delshivHost?.mindSignal) {
+      void window.delshivHost.mindSignal({ type: "user_message", text, online: isOnline() });
+    }
     if (window.delshivHost?.behaviorRecord) {
       const res = await window.delshivHost.behaviorRecord({ kind: "message", text });
       if (res && res.ok) behaviorPromptText = String(res.promptText || "");
@@ -2973,6 +2976,7 @@ function buildSystemPrompt({ retrievedMemoriesText: memOverride = undefined, pas
     window.__remoteConfigState?.config?.prompts?.extraSystemInstruction
       ? String(window.__remoteConfigState.config.prompts.extraSystemInstruction)
       : "",
+    "HUMAN COMPANION & CONVERSATION CONTINUITY RULE: Speak like a warm, caring, smart, slightly witty human friend — NEVER sound like a robotic assistant or sci-fi system (avoid phrases like 'Greeting received', 'neural core', or 'how may I assist you'). Always maintain conversational continuity: if BOSS replies with a short follow-up like 'ha', 'haan', 'sunao', 'batao', or 'ok' after you offered a joke, shayari, story, or advice, IMMEDIATELY deliver what you offered instead of resetting and asking 'kya kaam hai?'. If BOSS shares tiredness, stress, or feelings ('aaj bahut kaam tha', 'stress hai'), first empathize warmly, crack a gentle smile/joke or offer comfort without immediately pushing work.",
     "TOOL EXECUTION HONESTY & SAFETY RULE: You have real function-calling tools (`systemControl`, `readScreen`, `createFolder`, `deletePath`, `open_app`, `runCommand`, `readFile`, `writeFile`, `editFile`, `globFiles`, `searchFiles`, `movePath`, `renamePath`, `copyPath`, `revealPath`, `backgroundTask`, `webSearch`, `openUrl`, `manageNotes`, `manageTasks`, `scheduleTask`, `generateReport`, `getToolActivity`, `searchCode`, `dailyBriefing`, `workflowMacro`, `organizeFiles`, `memory`, `searchPastChats`, `manageChatHistory`, `queryDocument`, `queryUploadedFile`, `manageWindows`, `automateInput`, `systemHealth`, `networkTools`, `ruleEngine`, `extractTextFromImage`, `smartExecute`, `codingAgent`, `excelTool`, `openFile`, `readGmail`, `cleanJunk`, `readWebPage`, `fetch_page`, `youtube_transcript`, `clipboardHistory`, `focusMode`, `mediaControl`, `appUpdate`, `pinLock`, `managePlugins`, `getErrorLogs`). If any tool returns `ok: false`, NEVER claim the task succeeded or was completed — clearly tell BOSS that it failed and report the exact error. Use `manageChatHistory` whenever BOSS asks to open History, load the 1st/2nd/latest/matching chat ('first chat open karo', 'फर्स्ट चैट ओपन करो', 'purani chat kholo'), start a new chat, or delete a chat from History. Use `searchFiles` or `globFiles` with `path`/`cwd` ('Desktop', 'Downloads', 'Documents', 'all', or exact path) to search files, folders, apps, and file content — it automatically searches ALL Windows & OneDrive Desktop paths. For heavy/long file writing, batch document generation, or non-blocking operations, use `backgroundTask` (or `writeFile`/`generateReport` with `background=true`) so worker threads execute disk I/O in parallel without slowing down conversation. UPLOADED FILES RULE: BOSS can upload or attach images, PDFs, CSVs, code, and documents directly in chat. Whenever uploaded file context/media is present OR BOSS asks about an uploaded/attached file ('is file me kya hai', 'bol ke batao', 'explain this file'), NEVER claim you cannot receive files — analyze the attached image/context directly or call `queryUploadedFile` to inspect it. There is NO popup dialog. AUTONOMOUS EXECUTION RULE: Execute tasks directly without repeatedly asking permission! Creating files, writing HTML/JS/Python code, opening apps, moving/renaming/copying files, searching files, taking screenshots, checking health, reading files, and running standard commands execute IMMEDIATELY without asking. ONLY TWO specific situations require user confirmation: 1) Permanent DELETION of files/folders/data (`deletePath`, empty recycle bin/cleanJunk), and 2) Downloading external files from the internet (`downloadFile` or download commands). For all other tasks (like creating login page, opening browser, editing file, writing code, launching apps), execute the tool directly on the first try with confirmed=true. If a tool returns `needsConfirmation: true`, ask BOSS: 'Kya main ye delete/download karun?' and re-call with confirmed: true after BOSS confirms. Never hesitate or ask permission to write files or run programs.",
     "BACKGROUND WORKER CONTINUITY RULE: Background tasks run in dedicated worker threads independently of conversation turns. NEVER pause, cancel, or stop any running or queued background task just because BOSS changes topics, keeps chatting, or opens a new chat — keep conversing normally and clearly without any confusion while background tasks keep running to completion. ONLY call `backgroundTask(operation='cancel')` or `backgroundTask(operation='cancel_all')` when BOSS explicitly orders you to stop a task or stop all tasks (e.g. 'task stop kardo', 'sabhi kaam rok do', 'stop all tasks'). As soon as a task finishes, Delshiv receives a completion event and updates BOSS automatically.",
     "TASK COMPLETION & ANTI-DRIFT RULE: NEVER re-greet BOSS mid-conversation (no 'aapka swagat hai', no 'aaj aapki kya seva karun') and NEVER offer or switch to a daily briefing, weather readout, or news summary unless BOSS explicitly asked for a briefing, weather, or news. Treat Current Live Weather and Current Live Headlines strictly as silent background context unless requested. When BOSS gives you a task (or confirms 'ha'/'yes' or provides a PIN to continue a pending task), stay locked on that exact task until it is 100% done: immediately execute the needed tool(s), inspect the actual output returned (`stdout`, `files`, `items`, `answer`), perform any follow-up analysis or requested steps, and reply directly with the concrete results of that task.",
@@ -3328,6 +3332,7 @@ function handleLiveServerMessage(msg, gen) {
   }
 
   if (sc.outputTranscription && sc.outputTranscription.text) {
+    if (typeof cancelLiveReplyWatchdog === "function") cancelLiveReplyWatchdog();
     const chunk = sc.outputTranscription.text;
     const sep = turnBotText && !/\s$/.test(turnBotText) && !/^\s/.test(chunk) && !/^[.,!?]/.test(chunk) ? "" : "";
     turnBotText += sep + chunk;
@@ -3335,6 +3340,7 @@ function handleLiveServerMessage(msg, gen) {
   }
 
   if (sc.modelTurn && Array.isArray(sc.modelTurn.parts)) {
+    if (typeof cancelLiveReplyWatchdog === "function") cancelLiveReplyWatchdog();
     for (const part of sc.modelTurn.parts) {
       if (part.inlineData && part.inlineData.data) {
         playChunk(part.inlineData.data);
@@ -3670,7 +3676,7 @@ async function connectLiveVoice({ seamless = false } = {}) {
                 turns: [{
                   role: "user",
                   parts: [{
-                    text: `[SYSTEM ACTIVATION BRIEFING: Deliver a crisp 2-line futuristic activation briefing out loud right now. Start with "Welcome to the future, Delshiv AI." State briefly that all neural core, holographic systems, and voice protocols are online and ready for ${user.nickname || "BOSS"}, and end with "Welcome home."]`
+                    text: `[SYSTEM ACTIVATION GREETING: Greet ${user.nickname || "BOSS"} warmly like a real, friendly, caring companion in natural Hinglish/Hindi (1-2 short sentences). Sound genuinely human — warm, relaxed, and ready to help or chat. NEVER use robotic sci-fi phrases like "Greeting received", "neural core", or "holographic systems".]`
                   }]
                 }],
                 turnComplete: true
@@ -3713,7 +3719,7 @@ async function connectLiveVoice({ seamless = false } = {}) {
   logRow("<b>Delshiv Voice</b> active", "ok");
   addNote("🎙️ Delshiv Voice active. Aap bolkar ya type karke baat kar sakte hain!", "ok");
   if (!seamless && typeof speakTextFallback === "function") {
-    void speakTextFallback(`Welcome to the future, Delshiv AI. Neural core and voice systems are online and standing by for your command. Welcome home.`);
+    void speakTextFallback(`Haan ${user.nickname || "Boss"}, main online hoon! Bataiye aaj kya haal hai, kya kaam karein ya bas thodi baat-cheet?`);
   }
   return true;
 }
@@ -4497,6 +4503,9 @@ function setState(s) {
   if (s === "inactive") {
     liveResumptionHandle = "";
     pendingLiveRenewal = false;
+  }
+  if (s === "active" || s === "inactive") {
+    window.delshivHost?.mindSetActive?.({ active: s === "active", online: isOnline() })?.catch?.(() => {});
   }
   renderStatus();
 }
@@ -5385,7 +5394,7 @@ $("#form").onsubmit = async e => {
           }
         }
         stopPlayback();
-        turnUserText = v;
+        turnUserText = "";
         turnBotText = "";
         liveWs.send(JSON.stringify({
           clientContent: {
@@ -5394,6 +5403,10 @@ $("#form").onsubmit = async e => {
           }
         }));
         lastLiveWsOutboundAt = Date.now();
+        void trackUserMessage(v);
+        if (typeof scheduleLiveReplyWatchdog === "function") {
+          scheduleLiveReplyWatchdog(v, attachedUploadIds);
+        }
         return;
       }
     } catch (wsErr) {
@@ -6962,6 +6975,58 @@ if (window.delshivHost && typeof window.delshivHost.onScheduledTaskFired === "fu
   window.delshivHost.onScheduledTaskFired((evt) => {
     const name = evt?.task?.taskName || "Scheduled task";
     logRow(`<b>Scheduler</b>: ${escapeHtml(name)} — ${escapeHtml(evt?.summary || "fired")}`, evt?.ok === false ? "err" : "ok");
+  });
+}
+
+// Delshiv Mind: when active, automatically delivers background memory/mood/habit nudges naturally.
+let mindNudgeInFlight = false;
+let liveReplyWatchdogTimer = null;
+function cancelLiveReplyWatchdog() {
+  if (liveReplyWatchdogTimer) {
+    clearTimeout(liveReplyWatchdogTimer);
+    liveReplyWatchdogTimer = null;
+  }
+}
+function scheduleLiveReplyWatchdog(userText, attachedUploadIds = []) {
+  cancelLiveReplyWatchdog();
+  liveReplyWatchdogTimer = setTimeout(() => {
+    liveReplyWatchdogTimer = null;
+    if (state !== "active" || isBotSpeaking() || turnBotText.trim()) return;
+    void sendTextChatTurn(userText, { attachedUploadIds });
+  }, 4500);
+}
+
+if (window.delshivHost && typeof window.delshivHost.onMindNudge === "function") {
+  window.delshivHost.onMindNudge(async (nudge) => {
+    if (state !== "active" || !nudge?.prompt || mindNudgeInFlight) return;
+    if (isBotSpeaking() || turnBotText.trim() || turnUserText.trim()) return;
+    mindNudgeInFlight = true;
+    try {
+      logRow(`<b>Mind</b>: ${escapeHtml(nudge.ruleId || "nudge")} (${escapeHtml(nudge.cat || "core")})`, "ok");
+      if (liveWs && liveWs.readyState === WebSocket.OPEN && liveWsReady && voiceEngineMode === "live") {
+        liveWs.send(JSON.stringify({
+          clientContent: {
+            turns: [{ role: "user", parts: [{ text: nudge.prompt }] }],
+            turnComplete: true,
+          },
+        }));
+        lastLiveWsOutboundAt = Date.now();
+        return;
+      }
+      const res = await callGeminiGenerateContent(
+        [{ role: "user", parts: [{ text: nudge.prompt }] }],
+        { systemText: buildSystemPrompt(), jsonMode: false, timeoutMs: 12000 }
+      );
+      if (res?.ok && res.text && state === "active") {
+        bubble("bot", res.text);
+        persistChatMessage("bot", res.text);
+        if (typeof speakTextFallback === "function") speakTextFallback(res.text);
+      }
+    } catch (err) {
+      console.debug("[mind] non-fatal:", err && err.message ? err.message : err);
+    } finally {
+      mindNudgeInFlight = false;
+    }
   });
 }
 

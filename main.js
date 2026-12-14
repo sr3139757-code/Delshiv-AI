@@ -46,6 +46,7 @@ import { excelTool } from "./src/tools/excelTool.js";
 import { createWellbeing } from "./src/tools/wellbeing.js";
 import { createBackupService } from "./src/tools/backup-service.js";
 import { screenAgentTool } from "./screen-agent.js";
+import { createMind, createMindTracker, detectFlags } from "./delshiv-mind.js";
 import { guardCommand, shapeOutput } from "./src/tools/commandGuard.js";
 import { guardProcessStop } from "./src/tools/systemGuard.js";
 import { configureFileTools,readFileTool, writeFileTool, editFileTool, globFilesTool, searchFilesTool, movePathTool, renamePathTool, copyPathTool } from "./src/tools/fileTools.js";
@@ -84,6 +85,9 @@ import {
 let memoryDb = null;
 let appUpdater = null;
 let remoteConfigManager = null;
+let delshivMind = null;
+let mindTracker = null;
+let mindWarmupTimer = null;
 
 function initRemoteConfig() {
   if (remoteConfigManager) return remoteConfigManager;
@@ -4591,6 +4595,143 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
     logBackendError("scheduler [autostart]", err);
   }
 
+  // Delshiv Mind: proactive background consciousness (rules, habits, humor, memory-aware nudges).
+  try {
+    mindTracker = createMindTracker();
+    let cachedBattery = { pct: undefined, charging: undefined, ts: 0 };
+    const refreshBatteryAsync = () => {
+      if (Date.now() - cachedBattery.ts < 5 * 60 * 1000) return;
+      cachedBattery.ts = Date.now();
+      runPowerShellDetailed(
+        "Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1 EstimatedChargeRemaining,BatteryStatus | ConvertTo-Json -Compress",
+        { timeout: 4000 }
+      ).then((r) => {
+        if (!r?.ok || !r.stdout?.trim()) return;
+        const b = JSON.parse(r.stdout.trim());
+        if (Number.isFinite(Number(b?.EstimatedChargeRemaining))) {
+          cachedBattery.pct = Number(b.EstimatedChargeRemaining);
+          cachedBattery.charging = Number(b?.BatteryStatus) === 2;
+        }
+      }).catch(() => { /* ignore desktops without battery */ });
+    };
+
+    const getStorageUsedPct = () => {
+      try {
+        if (typeof fs.statfsSync === "function") {
+          const st = fs.statfsSync(APP_PATHS.root || "C:\\");
+          if (st && st.blocks > 0) {
+            return Math.round(((st.blocks - st.bfree) / st.blocks) * 100);
+          }
+        }
+      } catch { /* ignore */ }
+      return undefined;
+    };
+
+    delshivMind = createMind({
+      gapMin: 4,
+      maxPerDay: 20,
+      getContext: async () => {
+        refreshBatteryAsync();
+        const idleMin = Math.floor((electronPkg.powerMonitor?.getSystemIdleTime?.() || 0) / 60);
+        const focusStatus = typeof focusManager?.status === "function" ? focusManager.status() : { active: false };
+        const pendingList = typeof scheduler?.list === "function" ? scheduler.list() : [];
+        const sessions = memoryDb && typeof memoryDb.listChatSessions === "function"
+          ? memoryDb.listChatSessions(3)
+          : [];
+        const snap = mindTracker.getSnapshot();
+        const memQuery = [snap.topic, snap.mood !== "normal" ? snap.mood : "", "routine preference project"]
+          .filter(Boolean)
+          .join(" ");
+        const recalled = memoryDb && typeof memoryDb.recall === "function"
+          ? memoryDb.recall(memQuery, 4)
+          : { items: [], text: "" };
+
+        return mindTracker.buildContext({
+          idleMin,
+          battery: cachedBattery.pct,
+          charging: cachedBattery.charging,
+          storageLowPct: getStorageUsedPct(),
+          focusMode: Boolean(focusStatus?.active),
+          pendingTasks: pendingList.filter((t) => t.status !== "failed").length,
+          firstEverChat: Array.isArray(sessions) ? sessions.length <= 1 : false,
+          memoryText: recalled?.text || "",
+        });
+      },
+      speak: async (say, ruleId, meta) => {
+        sendToRenderer("delshiv:mind-nudge", {
+          ruleId,
+          cat: meta.cat,
+          say,
+          style: meta.style,
+          prompt: meta.prompt,
+          memoryText: meta.memoryText || "",
+          ts: Date.now(),
+        });
+        return true;
+      },
+    });
+
+    ipcMain.handle("delshiv:mind-set-active", requireAuth(async (_evt, opts = {}) => {
+      const o = opts && typeof opts === "object" ? opts : {};
+      const active = Boolean(o.active);
+      mindTracker.setActive(active);
+      if (typeof o.busy === "boolean") mindTracker.setBusy(o.busy);
+      if (typeof o.online === "boolean") mindTracker.setOnline(o.online);
+      if (mindWarmupTimer) {
+        clearTimeout(mindWarmupTimer);
+        mindWarmupTimer = null;
+      }
+      if (active) {
+        delshivMind.start(60_000);
+        // After activation greeting finishes (~14s), run an initial gentle context check
+        mindWarmupTimer = setTimeout(() => {
+          mindWarmupTimer = null;
+          if (mindTracker?.isActive()) void delshivMind?.tick().catch(() => {});
+        }, 14_000);
+      } else {
+        delshivMind.stop();
+      }
+      return { ok: true, active, running: delshivMind.isRunning() };
+    }));
+
+    ipcMain.handle("delshiv:mind-signal", requireAuth(async (_evt, opts = {}) => {
+      const o = opts && typeof opts === "object" ? opts : {};
+      if (typeof o.busy === "boolean") mindTracker.setBusy(o.busy);
+      if (typeof o.online === "boolean") mindTracker.setOnline(o.online);
+      if (o.type === "user_message" && o.text) {
+        const res = mindTracker.onUserMessage(String(o.text));
+        const flags = res.flags || detectFlags(String(o.text));
+        if (flags.stop) {
+          delshivMind.mute(true, 30);
+        }
+        // Emotional, mood, or notable social signals get a timely proactive check
+        if ((res.mood && res.mood !== "normal") || flags.thanked || flags.selfCritic || flags.bigDecision) {
+          setTimeout(() => {
+            if (mindTracker?.isActive()) void delshivMind?.tick().catch(() => {});
+          }, 2200);
+        }
+      } else if (o.type === "tool_result") {
+        mindTracker.onToolResult({ ok: o.ok !== false });
+        if (o.ok === false) {
+          setTimeout(() => {
+            if (mindTracker?.isActive()) void delshivMind?.tick().catch(() => {});
+          }, 1500);
+        }
+      } else if (o.type === "mute") {
+        delshivMind.mute(Boolean(o.muted ?? true), Number(o.minutes) || 0);
+      }
+      return { ok: true, snapshot: mindTracker.getSnapshot() };
+    }));
+
+    ipcMain.handle("delshiv:mind-tick-now", requireAuth(async () => {
+      if (!delshivMind) return { ok: false, fired: null };
+      const fired = await delshivMind.tick();
+      return { ok: true, fired, stats: delshivMind.getStats() };
+    }));
+  } catch (err) {
+    logBackendError("delshiv-mind [init]", err);
+  }
+
   ipcMain.handle("delshiv:memory-auto-extract", requireAuth(async (_evt, opts = {}) => {
     try {
       const safeOpts = opts && typeof opts === "object" ? opts : {};
@@ -5233,6 +5374,10 @@ if (app && gotSingleInstanceLock) {
       try { pcKnowledge?.stop(); } catch { /* ignore */ }
       try { ruleEngine?.stop(); } catch { /* ignore */ }
       try { scheduler?.stop(); } catch { /* ignore */ }
+      try {
+        if (mindWarmupTimer) { clearTimeout(mindWarmupTimer); mindWarmupTimer = null; }
+        delshivMind?.stop();
+      } catch { /* ignore */ }
       try { focusManager?.shutdown(); } catch { /* ignore */ }
       try { behavior?.flush(); } catch { /* ignore */ }
       try { await backgroundPool?.shutdown(); } catch { /* ignore */ }

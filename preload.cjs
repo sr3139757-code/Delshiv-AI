@@ -187,4 +187,13 @@ contextBridge.exposeInMainWorld("delshivHost", {
     ipcRenderer.on("delshiv:trigger-voice-listening", handler);
     return () => ipcRenderer.removeListener("delshiv:trigger-voice-listening", handler);
   },
+  mindSetActive: (opts = {}) => ipcRenderer.invoke("delshiv:mind-set-active", opts),
+  mindSignal: (opts = {}) => ipcRenderer.invoke("delshiv:mind-signal", opts),
+  mindTickNow: () => ipcRenderer.invoke("delshiv:mind-tick-now"),
+  onMindNudge: (callback) => {
+    if (typeof callback !== "function") return () => {};
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("delshiv:mind-nudge", handler);
+    return () => ipcRenderer.removeListener("delshiv:mind-nudge", handler);
+  },
 });
