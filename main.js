@@ -786,12 +786,23 @@ const activeChildProcesses = new Set();
 
 function killChildProcessTree(child) {
   if (!child) return;
+  try { child.kill("SIGKILL"); } catch { /* ignore */ }
   try {
     if (child.pid && process.platform === "win32") {
-      execFile("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
-    } else {
-      child.kill("SIGKILL");
+      const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+        detached: true,
+      });
+      killer?.on?.("error", () => {});
+      killer?.unref?.();
     }
+  } catch { /* ignore */ }
+  try {
+    child.stdin?.destroy();
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    child.unref?.();
   } catch { /* ignore */ }
 }
 
@@ -4134,7 +4145,7 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
   }));
 
   ipcMain.handle("delshiv:read-file", requireAuth(async (_evt, opts = {}) => {
-    return await readFileTool(opts && typeof opts === "object" ? opts : {});
+    return await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "readFile" });
   }));
 
   ipcMain.handle("delshiv:write-file", requireAuth(async (_evt, opts = {}) => {
@@ -4146,11 +4157,11 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
   }));
 
   ipcMain.handle("delshiv:glob-files", requireAuth(async (_evt, opts = {}) => {
-    return await globFilesTool(opts && typeof opts === "object" ? opts : {});
+    return await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "globFiles" });
   }));
 
   ipcMain.handle("delshiv:search-files", requireAuth(async (_evt, opts = {}) => {
-    return await searchFilesTool(opts && typeof opts === "object" ? opts : {});
+    return await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "searchFiles" });
   }));
 
   ipcMain.handle("delshiv:move-path", requireAuth(async (_evt, opts = {}) => {
@@ -4166,7 +4177,7 @@ if (ipcMain && (!app || gotSingleInstanceLock)) {
   }));
 
   ipcMain.handle("delshiv:reveal-path", requireAuth(async (_evt, opts = {}) => {
-    return await revealPathTool(opts && typeof opts === "object" ? opts : {});
+    return await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "revealPath" });
   }));
 
   ipcMain.handle("delshiv:bg-tasks-list", requireAuth(() => {
@@ -4355,32 +4366,88 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
     else throw new Error(`Unknown behavior record kind "${a.kind}".`);
     return behavior.getSummary();
   }));
-  ipcMain.handle("delshiv:wellbeing-status", guarded("delshiv:wellbeing-status", () => (wellbeing ? wellbeing.status() : null)));
-  ipcMain.handle("delshiv:backup-now", guarded("delshiv:backup-now", () => (backupService ? backupService.runNow() : { ok: false, error: "backup not ready" })));
-  ipcMain.handle("delshiv:backup-list", guarded("delshiv:backup-list", () => (backupService ? backupService.list() : [])));
-  ipcMain.handle("delshiv:backup-details", guarded("delshiv:backup-details", () => (backupService ? { ok: true, backups: backupService.listDetails() } : { ok: false, backups: [], error: "backup not ready" })));
-  ipcMain.handle("delshiv:backup-restore", guarded("delshiv:backup-restore", (a) => (backupService ? backupService.restore(String(a?.name || "")) : { ok: false, error: "backup not ready" })));
+  ipcMain.handle("delshiv:wellbeing-status", requireAuth(() => {
+    try {
+      return { ok: true, status: wellbeing ? wellbeing.status() : null };
+    } catch (err) {
+      logBackendError("delshiv:wellbeing-status", err);
+      return { ok: false, status: null, error: err?.message || String(err) };
+    }
+  }));
+  ipcMain.handle("delshiv:backup-now", requireAuth(() => {
+    try {
+      return backupService ? backupService.runNow() : { ok: false, error: "Backup service is not ready." };
+    } catch (err) {
+      logBackendError("delshiv:backup-now", err);
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }));
+  ipcMain.handle("delshiv:backup-list", requireAuth(() => {
+    try {
+      return { ok: true, backups: backupService ? backupService.list() : [] };
+    } catch (err) {
+      logBackendError("delshiv:backup-list", err);
+      return { ok: false, backups: [], error: err?.message || String(err) };
+    }
+  }));
+  ipcMain.handle("delshiv:backup-details", requireAuth(() => {
+    try {
+      return backupService
+        ? { ok: true, backups: backupService.listDetails() }
+        : { ok: false, backups: [], error: "Backup service is not ready." };
+    } catch (err) {
+      logBackendError("delshiv:backup-details", err);
+      return { ok: false, backups: [], error: err?.message || String(err) };
+    }
+  }));
+  ipcMain.handle("delshiv:backup-restore", requireAuth((_evt, a) => {
+    try {
+      if (pinGuard && pinGuard.needsUnlock()) {
+        return { ok: false, pinRequired: true, error: "PIN lock is active. Unlock PIN before restoring a backup." };
+      }
+      return backupService
+        ? backupService.restore(String(a?.name || ""))
+        : { ok: false, error: "Backup service is not ready." };
+    } catch (err) {
+      logBackendError("delshiv:backup-restore", err);
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }));
+  ipcMain.handle("delshiv:app-relaunch", requireAuth(() => {
+    if (app && typeof app.relaunch === "function") {
+      app.relaunch();
+      app.exit(0);
+      return { ok: true };
+    }
+    return { ok: false, error: "Relaunch unavailable." };
+  }));
   ipcMain.handle("delshiv:behavior-summary",guarded("delshiv:behavior-summary", () => behavior.getSummary()));
   ipcMain.handle("delshiv:behavior-reset", guarded("delshiv:behavior-reset", () => { behavior.reset(); return behavior.getSummary(); }));
   ipcMain.handle("delshiv:queue-add", guarded("delshiv:queue-add", (a) => ({ item: offlineQueue.add(a.type || "chat", a), size: offlineQueue.size() })));
   ipcMain.handle("delshiv:queue-list", guarded("delshiv:queue-list", () => ({ items: offlineQueue.list(), size: offlineQueue.size() })));
   ipcMain.handle("delshiv:queue-remove", guarded("delshiv:queue-remove", (a) => ({ removed: offlineQueue.remove(String(a.id || "")), size: offlineQueue.size() })));
 
-  try {
-    memoryDb = createMemoryDb({
-      dbPath: APP_PATHS.memoryDb,
-      getApiKey: () => readStoredApiKey(),
-      log: (a, e) => {
-        const msg = String(e?.message || e || "");
-        if (/cooldown|Retrying in|HTTP 404|HTTP 429|aborted due to timeout|TimeoutError/i.test(msg)) {
-          return;
-        }
-        logBackendError(a, e, { source: "memory-db" });
-      },
-    });
-  } catch (err) {
-    logBackendError("memory-db [init]", err);
+  function initMemoryDb() {
+    try {
+      memoryDb = createMemoryDb({
+        dbPath: APP_PATHS.memoryDb,
+        getApiKey: () => readStoredApiKey(),
+        log: (a, e) => {
+          const msg = String(e?.message || e || "");
+          if (/cooldown|Retrying in|HTTP 404|HTTP 429|aborted due to timeout|TimeoutError/i.test(msg)) {
+            return;
+          }
+          logBackendError(a, e, { source: "memory-db" });
+        },
+      });
+    } catch (err) {
+      logBackendError("memory-db [init]", err);
+      memoryDb = null;
+    }
+    return memoryDb;
   }
+
+  initMemoryDb();
   if (memoryDb) startFileIndexing();
 
   try {
@@ -4419,6 +4486,14 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
     backupService = createBackupService({
       rootDir: APP_PATHS.root,
       backupsDir: APP_PATHS.backups,
+      snapshotDb: (dest) => (memoryDb && typeof memoryDb.snapshotTo === "function" ? memoryDb.snapshotTo(dest) : null),
+      beforeRestoreDb: () => {
+        try { memoryDb?.close(); } catch { /* ignore */ }
+        memoryDb = null;
+      },
+      afterRestoreDb: () => {
+        initMemoryDb();
+      },
       log: (a, e) => logBackendError(a, e, { source: "backup" }),
     });
     backupService.start();

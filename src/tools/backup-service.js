@@ -23,7 +23,15 @@ const BACKUP_FILES = [
   "focus_session.json",
 ];
 
-export function createBackupService({ rootDir, backupsDir, log = () => {} }) {
+export function createBackupService({
+  rootDir,
+  backupsDir,
+  dbFileName = "delshiv_memory.db",
+  snapshotDb = null,
+  beforeRestoreDb = null,
+  afterRestoreDb = null,
+  log = () => {},
+}) {
   let timer = null;
 
   function listBackups() {
@@ -76,6 +84,26 @@ export function createBackupService({ rootDir, backupsDir, log = () => {} }) {
         log("backup.copy " + file, err);
       }
     }
+    if (dbFileName) {
+      const dbSrc = path.join(rootDir, dbFileName);
+      const dbDest = path.join(dest, dbFileName);
+      try {
+        if (typeof snapshotDb === "function") {
+          snapshotDb(dbDest);
+        }
+        if (fs.existsSync(dbDest)) {
+          copied.push(dbFileName);
+        } else if (fs.existsSync(dbSrc)) {
+          fs.copyFileSync(dbSrc, dbDest);
+          copied.push(dbFileName);
+        } else {
+          skipped.push(dbFileName);
+        }
+      } catch (err) {
+        skipped.push(dbFileName);
+        log("backup.db " + dbFileName, err);
+      }
+    }
     const manifest = { createdAt: Date.now(), copied, skipped, note: "secrets, auth and PIN files are never copied" };
     fs.writeFileSync(path.join(dest, "manifest.json"), JSON.stringify(manifest, null, 2), "utf8");
     prune();
@@ -104,7 +132,8 @@ export function createBackupService({ rootDir, backupsDir, log = () => {} }) {
       } catch {
         try {
           createdAt = fs.statSync(dir).mtimeMs;
-          copiedCount = BACKUP_FILES.filter((f) => fs.existsSync(path.join(dir, f))).length;
+          const allTracked = dbFileName ? [...BACKUP_FILES, dbFileName] : BACKUP_FILES;
+          copiedCount = allTracked.filter((f) => fs.existsSync(path.join(dir, f))).length;
         } catch { /* ignore */ }
       }
       return { name, createdAt, copiedCount };
@@ -135,6 +164,29 @@ export function createBackupService({ rootDir, backupsDir, log = () => {} }) {
       } catch (err) {
         log("backup.restore " + file, err);
         return { ok: false, error: `Failed to restore ${file}: ${err?.message || err}` };
+      }
+    }
+    if (dbFileName) {
+      const dbBackupFile = path.join(srcDir, dbFileName);
+      if (fs.existsSync(dbBackupFile)) {
+        try {
+          if (typeof beforeRestoreDb === "function") beforeRestoreDb();
+          for (const sidecar of [`${dbFileName}-wal`, `${dbFileName}-shm`]) {
+            const p = path.join(rootDir, sidecar);
+            if (fs.existsSync(p)) {
+              try { fs.unlinkSync(p); } catch { /* ignore */ }
+            }
+          }
+          fs.copyFileSync(dbBackupFile, path.join(rootDir, dbFileName));
+          restored.push(dbFileName);
+        } catch (err) {
+          log("backup.restore " + dbFileName, err);
+          return { ok: false, error: `Failed to restore ${dbFileName}: ${err?.message || err}` };
+        } finally {
+          if (typeof afterRestoreDb === "function") {
+            try { afterRestoreDb(); } catch (err) { log("backup.afterRestoreDb", err); }
+          }
+        }
       }
     }
     return { ok: true, name: clean, restored, restoredCount: restored.length };

@@ -757,6 +757,26 @@ export function createMemoryDb({
     try { db.close(); } catch (err) { log("memory-db close", err); }
   }
 
+  function snapshotTo(destPath) {
+    ensureOpen();
+    const target = path.resolve(String(destPath || ""));
+    if (!target) throw new Error("snapshotTo requires a destination path.");
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    if (fs.existsSync(target)) fs.unlinkSync(target);
+    try {
+      const escaped = target.replace(/'/g, "''");
+      db.exec(`VACUUM INTO '${escaped}';`);
+    } catch (err) {
+      try { db.exec("PRAGMA wal_checkpoint(TRUNCATE);"); } catch { /* non-fatal */ }
+      if (fs.existsSync(dbPath)) {
+        fs.copyFileSync(dbPath, target);
+      } else {
+        throw err;
+      }
+    }
+    return { ok: true, path: target };
+  }
+
   // ───────── Long-Term Facts (Semantic Dedup + Vector Indexing + CRUD) ─────────
   function saveOrUpdateFact({ fact, category = "general", importance = 3, replacesTopic = "", apiKey = "", precomputedVector = null } = {}) {
     ensureOpen();
@@ -1590,6 +1610,7 @@ Assistant: ${safeAssistant}`;
     fileIndexStats,
     clearFileIndex,
     close,
+    snapshotTo,
     saveOrUpdateFact,
     saveOrUpdateFactAsync,
     autoExtractMemory,

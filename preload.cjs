@@ -139,6 +139,7 @@ contextBridge.exposeInMainWorld("delshivHost", {
   backupList: () => ipcRenderer.invoke("delshiv:backup-list"),
   backupDetails: () => ipcRenderer.invoke("delshiv:backup-details"),
   backupRestore: (opts = {}) => ipcRenderer.invoke("delshiv:backup-restore", opts),
+  relaunchApp: () => ipcRenderer.invoke("delshiv:app-relaunch"),
   managePlugins: (opts = {}) => ipcRenderer.invoke("delshiv:manage-plugins", opts),
   cleanJunk: (opts = {}) => ipcRenderer.invoke("delshiv:clean-junk", opts),
   readGmail: (opts = {}) => ipcRenderer.invoke("delshiv:read-gmail", opts),

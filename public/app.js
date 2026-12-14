@@ -6113,8 +6113,10 @@ async function refreshBackupSettingsUi() {
         try {
           const rRes = await window.delshivHost.backupRestore({ name });
           if (rRes?.ok) {
-            if (msgEl) { msgEl.textContent = `Restored ${rRes.restoredCount} file(s) from ${name}.`; msgEl.style.color = "var(--green)"; }
-            addNote(`✅ Backup ${name} restored (${rRes.restoredCount} file(s)). Restart app if settings changed.`, "ok");
+            if (msgEl) { msgEl.textContent = `Restored ${rRes.restoredCount} file(s) from ${name}. Restart app to apply.`; msgEl.style.color = "var(--green)"; }
+            const restartBtn = $("#restartAfterRestoreBtn");
+            if (restartBtn) restartBtn.style.display = "inline-flex";
+            addNote(`✅ Backup ${name} restored (${rRes.restoredCount} file(s)). Click ↻ RESTART APP to apply.`, "ok");
           } else {
             if (msgEl) { msgEl.textContent = rRes?.error || "Restore failed."; msgEl.style.color = "var(--red)"; }
           }
@@ -6188,6 +6190,12 @@ if ($("#settingsDisablePinBtn")) {
     } catch (err) {
       if (msgEl) { msgEl.textContent = err?.message || "Failed to disable PIN."; msgEl.style.color = "var(--red)"; }
     }
+  };
+}
+
+if ($("#restartAfterRestoreBtn")) {
+  $("#restartAfterRestoreBtn").onclick = () => {
+    window.delshivHost?.relaunchApp?.();
   };
 }
 

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createBackupService } from "../src/tools/backup-service.js";
+import { createMemoryDb } from "../memory-db.js";
 import { readAllowedUsersFromFile, isEmailWhitelistedWithFile } from "../src/config/whitelist.js";
 
 function withTempDir(fn) {
@@ -60,6 +61,56 @@ test("backupService creates snapshots without secrets, lists details, and restor
     // Reject path traversal and missing snapshots
     assert.equal(svc.restore("../evil").ok, false);
     assert.equal(svc.restore("19990101-000000").ok, false);
+  });
+});
+
+test("backupService snapshots and restores SQLite delshiv_memory.db safely", () => {
+  withTempDir((tmpDir) => {
+    const rootDir = path.join(tmpDir, "data");
+    const backupsDir = path.join(tmpDir, "backups");
+    const dbPath = path.join(rootDir, "delshiv_memory.db");
+    fs.mkdirSync(rootDir, { recursive: true });
+
+    let db = createMemoryDb({ dbPath });
+    try {
+      db.saveMessage({ sessionId: "sess_backup_1", role: "user", text: "Remember my project codename is Orion" });
+      db.saveMessage({ sessionId: "sess_backup_1", role: "model", text: "Saved codename Orion." });
+      db.saveOrUpdateFact({ fact: "Project codename is Orion", category: "project", importance: 4 });
+
+      const svc = createBackupService({
+        rootDir,
+        backupsDir,
+        snapshotDb: (dest) => db.snapshotTo(dest),
+        beforeRestoreDb: () => {
+          db.close();
+          db = null;
+        },
+        afterRestoreDb: () => {
+          db = createMemoryDb({ dbPath });
+        },
+      });
+
+      const snap = svc.runNow();
+      assert.equal(snap.ok, true);
+      assert.equal(fs.existsSync(path.join(snap.dir, "delshiv_memory.db")), true);
+      assert.ok(snap.copiedCount >= 1);
+
+      const del = db.deleteChatSession("sess_backup_1");
+      assert.equal(del.ok, true);
+      assert.equal(db.getSessionMessages("sess_backup_1").length, 0);
+
+      const res = svc.restore(snap.name);
+      assert.equal(res.ok, true);
+      assert.equal(res.restored.includes("delshiv_memory.db"), true);
+
+      const msgs = db.getSessionMessages("sess_backup_1");
+      assert.equal(msgs.length, 2);
+      assert.match(msgs[0].text, /Orion/);
+      const facts = db.listFacts();
+      assert.ok(facts.some((f) => /Orion/.test(f.fact)));
+    } finally {
+      if (db) db.close();
+    }
   });
 });
 

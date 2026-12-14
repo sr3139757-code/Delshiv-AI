@@ -521,7 +521,10 @@
             <div>Local Data Snapshots</div>
             <small id="settingsBackupMsg">Automatic daily snapshots (excludes secrets &amp; PIN).</small>
           </div>
-          <button type="button" class="btn-ghost" id="createBackupNowBtn">BACKUP NOW</button>
+          <div class="settings-pin-actions">
+            <button type="button" class="btn-main" id="restartAfterRestoreBtn" style="display:none">↻ RESTART APP</button>
+            <button type="button" class="btn-ghost" id="createBackupNowBtn">BACKUP NOW</button>
+          </div>
         </div>
         <div id="settingsBackupList" class="settings-backup-list"></div>
       </div>
