@@ -1552,14 +1552,14 @@ async function handleScheduledTaskDue(task, { missedByMs = 0 } = {}) {
     const text = await generateBriefing();
     showDesktopNotification("☀️ Daily Briefing", text);
     sendToRenderer("delshiv:scheduler-fired", { task, ok: true, summary: text.replace(/\n/g, " • ") });
-    return;
+    return { ok: true, summary: text };
   }
   if (payload.type === "macro") {
     const out = await runMacroByName(payload.macro, { fromScheduler: true });
     const summary = out.failed ? `${out.failed}/${out.results.length} step(s) failed` : `ran ${out.results.length} step(s)`;
     showDesktopNotification(`Macro: ${out.macro.name}${late}`, summary);
     sendToRenderer("delshiv:scheduler-fired", { task, ok: out.failed === 0, summary });
-    return;
+    return { ok: out.failed === 0, error: out.failed ? summary : undefined, summary };
   }
   if (payload.type === "command" && payload.command) {
     const risk = classifyRisk("runCommand", { command: payload.command });
@@ -1567,17 +1567,18 @@ async function handleScheduledTaskDue(task, { missedByMs = 0 } = {}) {
       const msg = `Blocked scheduled command for safety: ${risk.reason}`;
       showDesktopNotification(`Blocked: ${task.taskName}`, msg);
       sendToRenderer("delshiv:scheduler-fired", { task, ok: false, summary: msg });
-      return;
+      return { ok: false, blocked: true, error: msg };
     }
     const res = await runCommandTool({ command: payload.command, timeoutMs: 60000 });
     activityLog?.record({ tool: "scheduleTask(command)", payload: { command: payload.command }, decision: risk.level === "confirm" ? "scheduled-confirmed" : "auto", ok: Boolean(res?.ok), error: res?.error, ms: res?.durationMs || 0 });
     const summary = res.ok ? (String(res.stdout || "").trim().slice(0, 200) || "Completed.") : `Failed: ${res.error || res.stderr || "unknown error"}`;
     showDesktopNotification(`Scheduled: ${task.taskName}${late}`, summary);
     sendToRenderer("delshiv:scheduler-fired", { task, ok: res.ok, summary });
-    return;
+    return { ok: Boolean(res?.ok), error: res?.ok ? undefined : (res?.error || summary), summary };
   }
   showDesktopNotification(`⏰ ${task.taskName}${late}`, payload.text || task.taskName);
   sendToRenderer("delshiv:scheduler-fired", { task, ok: true, summary: payload.text || task.taskName });
+  return { ok: true, summary: payload.text || task.taskName };
 }
 
 export async function scheduleTaskTool(opts = {}) {

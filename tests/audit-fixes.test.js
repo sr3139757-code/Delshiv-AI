@@ -7,6 +7,7 @@ import { classifyRisk } from "../safety-guard.js";
 import { guardCommand } from "../src/tools/commandGuard.js";
 import { deriveAppVerificationTokens, verifyAppRunning } from "../app-launcher.js";
 import { screenAgentTool, computeScreenDiff } from "../screen-agent.js";
+import { createScheduler, isNonRetryablePayload } from "../scheduler.js";
 
 test("Task 1: safety-guard requires confirmation for shutdown, Restart-Computer, Stop-Process, taskkill, reg delete, iex, and delete commands", () => {
   const mustConfirm = [
@@ -172,4 +173,78 @@ test("Task 4: screen-agent refuses ambiguous OCR/UIA clicks and detects screen c
   assert.equal(unchanged.screenChanged, false);
   assert.match(unchanged.warning, /koi badlav detect nahi hua/i);
   assert.equal(computeScreenDiff({ ok: false }, { ok: true }).comparable, false);
+});
+
+test("Task 5: scheduler removes one-shot only after success, retries safe failures within limit, and skips retrying side-effect commands", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "delshiv-sched-"));
+  try {
+    // 1. Safe notify task: fails twice, succeeds on 3rd try -> removed only after success
+    let notifyRuns = 0;
+    const sched1 = createScheduler({
+      filePath: path.join(tmpDir, "s1.json"),
+      maxRetries: 3,
+      retryDelayMs: 0,
+      onDue: async () => {
+        notifyRuns += 1;
+        if (notifyRuns < 3) return { ok: false, error: "temporary failure" };
+        return { ok: true };
+      },
+    });
+    sched1.add({ taskName: "Drink water", scheduleType: "oneshot", cronOrDelay: 0, actionPayload: { type: "notify", text: "Drink water" } });
+    await sched1.tick();
+    assert.equal(sched1.list().length, 1);
+    assert.equal(sched1.list()[0].status, "retrying");
+    assert.equal(sched1.list()[0].retryCount, 1);
+
+    await sched1.tick();
+    assert.equal(sched1.list().length, 1);
+    assert.equal(sched1.list()[0].retryCount, 2);
+
+    await sched1.tick();
+    assert.equal(notifyRuns, 3);
+    assert.equal(sched1.list().length, 0);
+
+    // 2. Exceeds maxRetries -> marked failed and not re-run
+    let alwaysFailRuns = 0;
+    const sched2 = createScheduler({
+      filePath: path.join(tmpDir, "s2.json"),
+      maxRetries: 1,
+      retryDelayMs: 0,
+      onDue: async () => {
+        alwaysFailRuns += 1;
+        throw new Error("boom");
+      },
+    });
+    sched2.add({ taskName: "Retry Exhausted", scheduleType: "oneshot", cronOrDelay: 0, actionPayload: { type: "notify", text: "hi" } });
+    await sched2.tick();
+    assert.equal(sched2.list()[0].status, "retrying");
+    await sched2.tick();
+    assert.equal(sched2.list()[0].status, "failed");
+    await sched2.tick();
+    assert.equal(alwaysFailRuns, 2);
+
+    // 3. Side-effect command -> never retried on failure
+    assert.equal(isNonRetryablePayload({ type: "command", command: "Remove-Item temp.txt" }), true);
+    assert.equal(isNonRetryablePayload({ type: "command", command: "echo hi > out.txt" }), true);
+    assert.equal(isNonRetryablePayload({ type: "command", command: "Get-Date" }), false);
+
+    let sideEffectRuns = 0;
+    const sched3 = createScheduler({
+      filePath: path.join(tmpDir, "s3.json"),
+      maxRetries: 3,
+      retryDelayMs: 0,
+      onDue: async () => {
+        sideEffectRuns += 1;
+        return { ok: false, error: "partial write" };
+      },
+    });
+    sched3.add({ taskName: "Delete Temp", scheduleType: "oneshot", cronOrDelay: 0, actionPayload: { type: "command", command: "Remove-Item temp.txt" } });
+    await sched3.tick();
+    await sched3.tick();
+    assert.equal(sideEffectRuns, 1);
+    assert.equal(sched3.list()[0].status, "failed");
+    assert.equal(sched3.list()[0].nonRetryable, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

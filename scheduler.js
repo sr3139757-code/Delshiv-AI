@@ -134,7 +134,18 @@ export function resolveSchedule({ scheduleType, cronOrDelay }, now = Date.now())
 }
 
 // ───────── Engine ─────────
-export function createScheduler({ filePath, onDue, log = () => {} }) {
+const SIDE_EFFECT_CMD_RE = /\b(?:Remove-Item|rm|rmdir|rd|del|erase|ri|Move-Item|mv|move|Copy-Item|cp|copy|Rename-Item|ren|rni|New-Item|ni|mkdir|md|Set-Content|Add-Content|Out-File|Clear-Content|Start-Process|saps|Stop-Process|spps|taskkill|shutdown|Restart-Computer|Stop-Computer|reg(?:\.exe)?|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|curl|wget|Start-BitsTransfer|Invoke-Expression|iex|Invoke-Command|icm|Set-ExecutionPolicy|schtasks|icacls|takeown|robocopy|netsh|mshta|rundll32)\b|\bgit\s+(?:add|commit|push|pull|reset|checkout|switch|merge|rebase|rm|clean|stash|tag)\b|\bnpm\s+(?:install|i|uninstall|remove|update|publish|run|exec|ci)\b|(?:^|[^&])>{1,2}|[;|&]/i;
+
+export function isNonRetryablePayload(actionPayload) {
+  if (!actionPayload || typeof actionPayload !== "object") return false;
+  if (actionPayload.type === "macro") return true;
+  if (actionPayload.type === "command") {
+    return SIDE_EFFECT_CMD_RE.test(String(actionPayload.command || ""));
+  }
+  return false;
+}
+
+export function createScheduler({ filePath, onDue, log = () => {}, maxRetries = 3, retryDelayMs = 30_000 } = {}) {
   let tasks = [];
   let timer = null;
   let running = false;
@@ -222,15 +233,17 @@ export function createScheduler({ filePath, onDue, log = () => {} }) {
     running = true;
     try {
       const now = Date.now();
-      const due = tasks.filter((t) => t.nextRunAt <= now).map((t) => ({ t, missedByMs: now - t.nextRunAt }));
+      const due = tasks
+        .filter((t) => t.status !== "failed" && t.nextRunAt <= now)
+        .map((t) => ({ t, missedByMs: now - t.nextRunAt }));
       if (!due.length) return;
 
       const updatedById = new Map();
       const removeIds = new Set();
 
       for (const { t } of due) {
-        const clone = { ...t, lastRunAt: new Date(now).toISOString(), runCount: (t.runCount || 0) + 1 };
         if (t.scheduleType === "recurring") {
+          const clone = { ...t, lastRunAt: new Date(now).toISOString(), runCount: (t.runCount || 0) + 1 };
           try {
             if (/^\d+$/.test(t.cronOrDelay)) {
               const stepMs = Math.max(MIN_RECURRING_MS, Number(t.cronOrDelay));
@@ -248,23 +261,54 @@ export function createScheduler({ filePath, onDue, log = () => {} }) {
             log(`scheduler reschedule (${t.taskName})`, err);
             removeIds.add(t.id);
           }
-        } else {
-          removeIds.add(t.id);
         }
       }
 
-      const nextTasks = tasks
-        .filter((x) => !removeIds.has(x.id))
-        .map((x) => updatedById.get(x.id) || x);
-
-      save(nextTasks);
-      tasks = nextTasks;
+      if (updatedById.size > 0 || removeIds.size > 0) {
+        const nextTasks = tasks
+          .filter((x) => !removeIds.has(x.id))
+          .map((x) => updatedById.get(x.id) || x);
+        save(nextTasks);
+        tasks = nextTasks;
+      }
 
       for (const { t, missedByMs } of due) {
+        let res = null;
+        let runErr = null;
         try {
-          await onDue(t, { missedByMs });
+          res = await onDue(t, { missedByMs });
         } catch (err) {
+          runErr = err;
           log(`scheduler action (${t.taskName})`, err);
+        }
+
+        if (t.scheduleType !== "recurring") {
+          const succeeded = !runErr && res?.ok !== false;
+          if (succeeded) {
+            const afterSuccess = tasks.filter((x) => x.id !== t.id);
+            save(afterSuccess);
+            tasks = afterSuccess;
+          } else if (tasks.some((x) => x.id === t.id)) {
+            const nextRetryCount = (t.retryCount || 0) + 1;
+            const nonRetryable = Boolean(res?.blocked) || isNonRetryablePayload(t.actionPayload);
+            const errMsg = runErr?.message || String(res?.error || (runErr ? String(runErr) : "Task failed."));
+            const canRetry = !nonRetryable && nextRetryCount <= maxRetries;
+            const afterFail = tasks.map((x) => {
+              if (x.id !== t.id) return x;
+              return {
+                ...x,
+                status: canRetry ? "retrying" : "failed",
+                retryCount: nextRetryCount,
+                nonRetryable,
+                lastError: errMsg,
+                lastRunAt: new Date(Date.now()).toISOString(),
+                runCount: (x.runCount || 0) + 1,
+                nextRunAt: canRetry ? Date.now() + retryDelayMs * nextRetryCount : x.nextRunAt,
+              };
+            });
+            save(afterFail);
+            tasks = afterFail;
+          }
         }
       }
     } catch (err) {
