@@ -20,6 +20,7 @@ test("unconfigured pinGuard starts disabled and unlocked", () => {
     const guard = createPinGuard({ filePath });
     const st = guard.status();
     assert.equal(st.enabled, false);
+    assert.equal(st.disabledByUser, false);
     assert.equal(st.unlocked, true);
     assert.equal(guard.needsUnlock(), false);
     assert.equal(guard.verify("anything"), true);
@@ -61,6 +62,7 @@ test("unlockSession persists across lock check until lockNow, and 5 wrong attemp
     assert.equal(guard.unlockSession(), true);
     assert.equal(guard.needsUnlock(), false);
     assert.equal(guard.status().unlocked, true);
+    assert.match(guard.status().message, /unlocked for this session/i);
 
     guard.lockNow();
     assert.equal(guard.needsUnlock(), true);
@@ -83,14 +85,22 @@ test("disable requires PIN when locked and succeeds without re-entry when sessio
     assert.throws(() => guard.disable("000000"), /Current PIN required/i);
     const disabledLocked = guard.disable("654321");
     assert.equal(disabledLocked.enabled, false);
+    assert.equal(disabledLocked.disabledByUser, true);
     assert.equal(JSON.parse(fs.readFileSync(filePath, "utf-8")).enabled, false);
+    assert.equal(JSON.parse(fs.readFileSync(filePath, "utf-8")).disabledByUser, true);
+
+    const reloadedDisabled = createPinGuard({ filePath });
+    assert.equal(reloadedDisabled.status().enabled, false);
+    assert.equal(reloadedDisabled.status().disabledByUser, true);
 
     guard.setPin("654321");
+    assert.equal(guard.status().disabledByUser, false);
     guard.lockNow();
     assert.equal(guard.verify("654321"), true);
     assert.equal(guard.unlockSession(), true);
     const disabledSession = guard.disable();
     assert.equal(disabledSession.enabled, false);
+    assert.equal(disabledSession.disabledByUser, true);
     assert.equal(guard.needsUnlock(), false);
   });
 });

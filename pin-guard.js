@@ -9,7 +9,7 @@ const LOCKOUT_MS = 5 * 60 * 1000;
 const HEX_64_RE = /^[0-9a-f]{64}$/i;
 
 export function createPinGuard({ filePath, log = () => {} }) {
-  let state = { enabled: false, corrupted: false, salt: "", hash: "", failedAttempts: 0, lockedOutUntil: 0 };
+  let state = { enabled: false, disabledByUser: false, corrupted: false, salt: "", hash: "", failedAttempts: 0, lockedOutUntil: 0 };
   let unlockedUntilNs = 0n;
   // Set after the user passes the startup PIN gate: stays unlocked until the app closes or lockNow() is called.
   let sessionUnlocked = false;
@@ -27,6 +27,7 @@ export function createPinGuard({ filePath, log = () => {} }) {
       }
       state = {
         enabled: parsed.enabled,
+        disabledByUser: Boolean(parsed.disabledByUser),
         corrupted: false,
         salt: String(parsed.salt || ""),
         hash: String(parsed.hash || ""),
@@ -36,13 +37,14 @@ export function createPinGuard({ filePath, log = () => {} }) {
     } catch (err) {
       log("pin-guard load", err);
       // Fail closed if an existing PIN file was tampered with or corrupted.
-      state = { enabled: true, corrupted: true, salt: "", hash: "", failedAttempts: 0, lockedOutUntil: 0 };
+      state = { enabled: true, disabledByUser: false, corrupted: true, salt: "", hash: "", failedAttempts: 0, lockedOutUntil: 0 };
     }
   }
 
   const save = () => {
     atomicWriteJson(filePath, {
       enabled: state.enabled,
+      disabledByUser: Boolean(state.disabledByUser),
       salt: state.salt,
       hash: state.hash,
       failedAttempts: state.failedAttempts,
@@ -94,23 +96,29 @@ export function createPinGuard({ filePath, log = () => {} }) {
     if (!/^\d{4,8}$/.test(clean)) throw new Error("PIN must be 4 to 8 digits.");
     if (state.enabled && !verify(currentPin)) throw new Error("Current PIN is incorrect.");
     const salt = crypto.randomBytes(16).toString("hex");
-    state = { enabled: true, corrupted: false, salt, hash: hashPin(clean, salt), failedAttempts: 0, lockedOutUntil: 0 };
+    state = { enabled: true, disabledByUser: false, corrupted: false, salt, hash: hashPin(clean, salt), failedAttempts: 0, lockedOutUntil: 0 };
     unlockedUntilNs = process.hrtime.bigint() + UNLOCK_TTL_NS;
     save();
     return { enabled: true, message: "Sensitive tool PIN lock enabled." };
   }
 
   function disable(currentPin) {
-    if (!state.enabled) return { enabled: false, message: "PIN lock is already disabled." };
+    if (!state.enabled) {
+      if (!state.disabledByUser) {
+        state.disabledByUser = true;
+        save();
+      }
+      return { enabled: false, disabledByUser: true, message: "PIN lock is already disabled." };
+    }
     const currentlyUnlocked = !state.corrupted && (sessionUnlocked || process.hrtime.bigint() < unlockedUntilNs);
     if (!currentlyUnlocked && !verify(currentPin)) {
       throw new Error("Current PIN required to disable PIN lock (or unlock with PIN first).");
     }
-    state = { enabled: false, corrupted: false, salt: "", hash: "", failedAttempts: 0, lockedOutUntil: 0 };
+    state = { enabled: false, disabledByUser: true, corrupted: false, salt: "", hash: "", failedAttempts: 0, lockedOutUntil: 0 };
     unlockedUntilNs = 0n;
     sessionUnlocked = false;
     save();
-    return { enabled: false, message: "PIN lock disabled." };
+    return { enabled: false, disabledByUser: true, message: "PIN lock disabled." };
   }
 
   function lockNow() {
@@ -139,14 +147,17 @@ export function createPinGuard({ filePath, log = () => {} }) {
     const lockoutRemainingSec = state.lockedOutUntil > Date.now() ? Math.ceil((state.lockedOutUntil - Date.now()) / 1000) : 0;
     return {
       enabled: state.enabled,
+      disabledByUser: Boolean(state.disabledByUser),
       corrupted: state.corrupted,
       unlocked: isUnlocked,
       lockoutRemainingSec,
       message: state.corrupted
         ? "PIN configuration corrupted (fail-closed)."
         : state.enabled
-          ? (isUnlocked ? "PIN lock enabled (temporarily unlocked)." : "PIN lock enabled (locked).")
-          : "PIN lock is not set.",
+          ? (isUnlocked
+              ? (sessionUnlocked ? "PIN lock enabled (unlocked for this session)." : "PIN lock enabled (temporarily unlocked).")
+              : "PIN lock enabled (locked).")
+          : (state.disabledByUser ? "PIN lock is disabled." : "PIN lock is not set."),
     };
   }
 

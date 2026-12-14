@@ -6045,7 +6045,7 @@ async function refreshPinSettingsUi() {
         badgeEl.className = "settings-sec-badge warn";
       }
     }
-    if (curInp) curInp.placeholder = res.enabled ? "If currently locked" : "Optional";
+    if (curInp) curInp.placeholder = res.enabled ? "Required to change PIN" : "Optional (not set)";
     if (lockBtn) lockBtn.disabled = !res.enabled || !res.unlocked;
     if (disBtn) disBtn.disabled = !res.enabled;
     if (msgEl && res.lockoutRemainingSec > 0) {
@@ -6083,9 +6083,32 @@ async function refreshBackupSettingsUi() {
       </div>`;
     }).join("");
     listEl.querySelectorAll("[data-restore-backup]").forEach((btn) => {
+      let confirmTimer = null;
+      const resetConfirm = () => {
+        if (confirmTimer) { clearTimeout(confirmTimer); confirmTimer = null; }
+        delete btn.dataset.confirmPending;
+        btn.textContent = "RESTORE";
+        btn.classList.remove("btn-danger");
+        btn.classList.add("btn-ghost");
+      };
+
       btn.onclick = async () => {
         const name = btn.dataset.restoreBackup;
-        if (!name || !window.confirm(`Restore settings & memory files from snapshot ${name}? Secrets & PIN are untouched.`)) return;
+        if (!name) return;
+        if (btn.dataset.confirmPending !== "1") {
+          btn.dataset.confirmPending = "1";
+          btn.textContent = "CONFIRM?";
+          btn.classList.remove("btn-ghost");
+          btn.classList.add("btn-danger");
+          if (msgEl) {
+            msgEl.textContent = `Click CONFIRM? within 4s to restore ${name} (secrets & PIN untouched).`;
+            msgEl.style.color = "var(--orange)";
+          }
+          confirmTimer = setTimeout(resetConfirm, 4000);
+          return;
+        }
+
+        resetConfirm();
         btn.disabled = true;
         try {
           const rRes = await window.delshivHost.backupRestore({ name });
@@ -6112,8 +6135,8 @@ if ($("#settingsSetPinBtn")) {
     const cur = ($("#settingsCurrentPin")?.value || "").trim();
     const next = ($("#settingsNewPin")?.value || "").trim();
     const msgEl = $("#settingsPinMsg");
-    if (!/^\d{4,8}$/.test(next)) {
-      if (msgEl) { msgEl.textContent = "New PIN must be 4 to 8 digits."; msgEl.style.color = "var(--red)"; }
+    if (!/^\d{6}$/.test(next)) {
+      if (msgEl) { msgEl.textContent = "New PIN must be exactly 6 digits (matches startup lock screen)."; msgEl.style.color = "var(--red)"; }
       return;
     }
     try {
@@ -6404,7 +6427,7 @@ function applyAuthenticatedUI(sessionUser) {
       }
     }
     if (settingsStatus) settingsStatus.textContent = `Signed in as ${authUser.name || authUser.email}`;
-    if (settingsHint) settingsHint.textContent = `${authUser.email} • Whitelisted Subscriber`;
+    if (settingsHint) settingsHint.textContent = `${authUser.email} • Google Account`;
     if (settingsSignInBtn) settingsSignInBtn.style.display = "none";
     if (settingsSignOutBtn) settingsSignOutBtn.style.display = "inline-flex";
     if (user) {
@@ -6419,7 +6442,7 @@ function applyAuthenticatedUI(sessionUser) {
     if (signInBtn) signInBtn.style.display = "inline-flex";
     if (pill) pill.classList.remove("show");
     if (settingsStatus) settingsStatus.textContent = "Not signed in";
-    if (settingsHint) settingsHint.textContent = "Sign in with your whitelisted Google account.";
+    if (settingsHint) settingsHint.textContent = "Sign in with your Google account.";
     if (settingsSignInBtn) settingsSignInBtn.style.display = "inline-flex";
     if (settingsSignOutBtn) settingsSignOutBtn.style.display = "none";
   }
@@ -6471,7 +6494,7 @@ async function triggerGoogleLogin() {
       $("#authDeniedModal")?.classList.remove("show");
       applyAuthenticatedUI(res.user);
       Sfx.play("success");
-      addNote(`✅ Signed in as ${res.user.name} (${res.user.email}) — Whitelisted Subscriber.`, "ok");
+      addNote(`✅ Signed in as ${res.user.name} (${res.user.email}).`, "ok");
       logRow(`<b>Google Auth</b>: ${escapeHtml(res.user.email)}`, "ok");
     } else if (res && res.unauthorized) {
       Sfx.play("error");

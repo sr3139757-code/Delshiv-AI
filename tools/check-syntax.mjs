@@ -35,22 +35,27 @@ for (const filePath of files) {
 }
 
 let inlineScriptsChecked = 0;
-const indexHtmlPath = path.join(ROOT, "public", "index.html");
-if (fs.existsSync(indexHtmlPath)) {
-  const html = fs.readFileSync(indexHtmlPath, "utf8");
-  const scriptRegex = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi;
-  let match;
-  while ((match = scriptRegex.exec(html)) !== null) {
-    const code = match[1];
-    try {
-      new vm.Script(code, { filename: `public/index.html#script-${inlineScriptsChecked}` });
-    } catch (err) {
-      failures.push({
-        file: `public/index.html#script-${inlineScriptsChecked}`,
-        error: err?.stack || err?.message || String(err),
-      });
+const publicDir = path.join(ROOT, "public");
+if (fs.existsSync(publicDir)) {
+  const htmlFiles = fs.readdirSync(publicDir).filter((f) => f.toLowerCase().endsWith(".html")).sort();
+  for (const htmlFile of htmlFiles) {
+    const html = fs.readFileSync(path.join(publicDir, htmlFile), "utf8");
+    const scriptRegex = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi;
+    let match;
+    let fileIdx = 0;
+    while ((match = scriptRegex.exec(html)) !== null) {
+      const code = match[1];
+      try {
+        new vm.Script(code, { filename: `public/${htmlFile}#script-${fileIdx}` });
+      } catch (err) {
+        failures.push({
+          file: `public/${htmlFile}#script-${fileIdx}`,
+          error: err?.stack || err?.message || String(err),
+        });
+      }
+      fileIdx += 1;
+      inlineScriptsChecked += 1;
     }
-    inlineScriptsChecked += 1;
   }
 }
 

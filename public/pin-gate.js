@@ -262,6 +262,9 @@
     } else if (ev.key === "Escape") {
       ev.preventDefault();
       clearDigits();
+    } else if (ev.key === "Enter" && mode === "verify" && digits.length >= 4 && digits.length <= 8) {
+      ev.preventDefault();
+      handleCompletePin();
     }
   });
 
@@ -398,6 +401,11 @@
         setMessage(`LOCKED OUT — WAIT ${st.lockoutRemainingSec}S`, "err");
       } else if (st && st.enabled) {
         setMode("verify");
+      } else if (st && st.disabledByUser) {
+        granted = true;
+        mode = "unlocked";
+        gate.style.display = "none";
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
       } else {
         setMode("create");
       }
