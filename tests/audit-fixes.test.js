@@ -10,6 +10,7 @@ import { screenAgentTool, computeScreenDiff } from "../screen-agent.js";
 import { createScheduler, isNonRetryablePayload } from "../scheduler.js";
 import { buildSmartStrategies, hasCommandSideEffect, runWithStrategies } from "../smart-executor.js";
 import { fetchPageWithCheerio, fetchPublicWithManualRedirects } from "../research-tools.js";
+import { typeText, resetAutomationStop } from "../window-automation.js";
 
 test("Task 1: safety-guard requires confirmation for shutdown, Restart-Computer, Stop-Process, taskkill, reg delete, iex, and delete commands", () => {
   const mustConfirm = [
@@ -355,4 +356,45 @@ test("Task 7: research-tools follows redirects manually and enforces assertPubli
     }),
     /Too many redirects/i
   );
+});
+
+test("Task 8: window-automation fails closed when password/OTP screen check throws or fails", async () => {
+  resetAutomationStop();
+  let psRan = false;
+
+  const threwRes = await typeText({
+    text: "hello world",
+    screenCheckFn: async () => { throw new Error("OCR crashed"); },
+    runPs: async () => { psRan = true; return "OK"; },
+  });
+  assert.equal(threwRes.ok, false);
+  assert.equal(threwRes.chars, 0);
+  assert.equal(psRan, false);
+  assert.match(threwRes.error, /password\/OTP screen check failed/i);
+
+  const failedRes = await typeText({
+    text: "hello world",
+    screenCheckFn: async () => ({ ok: false, error: "capture failed" }),
+    runPs: async () => { psRan = true; return "OK"; },
+  });
+  assert.equal(failedRes.ok, false);
+  assert.equal(failedRes.chars, 0);
+  assert.equal(psRan, false);
+  assert.match(failedRes.error, /unable to verify screen/i);
+
+  const emptyRes = await typeText({
+    text: "hello world",
+    screenCheckFn: async () => ({ ok: true, title: "", ocrSummary: "", summary: "" }),
+    runPs: async () => { psRan = true; return "OK"; },
+  });
+  assert.equal(emptyRes.ok, false);
+  assert.equal(psRan, false);
+
+  const safeRes = await typeText({
+    text: "hello",
+    screenCheckFn: async () => ({ ok: true, title: "Untitled - Notepad", ocrSummary: "empty document" }),
+    runPs: async () => { psRan = true; return "OK"; },
+  });
+  assert.equal(safeRes.ok, true);
+  assert.equal(psRan, true);
 });

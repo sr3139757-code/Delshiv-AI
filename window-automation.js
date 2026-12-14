@@ -672,19 +672,37 @@ export async function dragMouse({ x1, y1, x2, y2, duration = 0.6, runPs = runPow
 async function checkSensitiveField({ screenCheckFn = describeScreen } = {}) {
   try {
     const scr = await screenCheckFn();
-    const combined = `${scr?.title || ""} ${scr?.ocrSummary || ""} ${scr?.summary || ""}`;
+    if (!scr || typeof scr !== "object" || scr.ok === false) {
+      return {
+        sensitive: true,
+        checkFailed: true,
+        reason: "Refused: unable to verify screen is free of password/OTP fields. Typing blocked for safety.",
+      };
+    }
+    const title = String(scr.title || "").trim();
+    const ocr = String(scr.ocrSummary || "").trim();
+    const summary = String(scr.summary || "").trim();
+    if (!title && !ocr && !summary) {
+      return {
+        sensitive: true,
+        checkFailed: true,
+        reason: "Refused: active screen details unavailable for password/OTP verification. Typing blocked for safety.",
+      };
+    }
+    const combined = `${title} ${ocr} ${summary}`;
     if (SENSITIVE_FIELD_RE.test(combined)) {
       return {
         sensitive: true,
         reason: "Refused: password, OTP, PIN, or card field detected on screen. Please type sensitive credentials yourself.",
       };
     }
-    if (!scr?.title || scr.title === "unknown") {
-      // Allow if screenCheckFn didn't provide a title, as long as no sensitive text was matched
-    }
-    return { sensitive: false, title: scr?.title || "unknown" };
+    return { sensitive: false, title: title || "unknown" };
   } catch {
-    return { sensitive: false, title: "unknown" };
+    return {
+      sensitive: true,
+      checkFailed: true,
+      reason: "Refused: password/OTP screen check failed. Typing blocked for safety.",
+    };
   }
 }
 
