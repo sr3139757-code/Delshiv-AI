@@ -39,7 +39,7 @@ import { createPinGuard } from "./pin-guard.js";
 import { createPluginLoader } from "./plugin-loader.js";
 import { tavilyWebSearch, fetchPageWithCheerio, fetchYoutubeTranscript } from "./research-tools.js";
 import { createPcKnowledge, cleanCommandText, parseCommandIntent, logCommandTrace } from "./command-understanding.js";
-import { buildStoreLaunchPs, findInstalledAppFast, normalizeAppTarget } from "./app-launcher.js";
+import { buildStoreLaunchPs, findInstalledAppFast, normalizeAppTarget, verifyAppRunning } from "./app-launcher.js";
 import { createMemoryDb } from "./memory-db.js";
 import { runAutonomousCodingAgent, validateCodeSyntax, CLAUDE_MODELS } from "./src/coding/codingAgent.js";
 import { excelTool } from "./src/tools/excelTool.js";
@@ -2637,21 +2637,21 @@ export async function systemControlTool(opts = {}) {
         command: "$w = New-Object -ComObject WScript.Shell; 1..5 | ForEach-Object { $w.SendKeys([char]175) }",
       });
       if (!res.ok) throw new Error(res.error);
-      return { ok: true, action: actionName, message: "System volume increased." };
+      return { ok: true, verified: false, action: actionName, message: "Volume badhane ki command bheji gayi hai (system volume verify nahi ho sakta)." };
     }
     if (commandType === "volume_down") {
       const res = await runCommandTool({
         command: "$w = New-Object -ComObject WScript.Shell; 1..5 | ForEach-Object { $w.SendKeys([char]174) }",
       });
       if (!res.ok) throw new Error(res.error);
-      return { ok: true, action: actionName, message: "System volume decreased." };
+      return { ok: true, verified: false, action: actionName, message: "Volume kam karne ki command bheji gayi hai (system volume verify nahi ho sakta)." };
     }
     if (commandType === "volume_mute") {
       const res = await runCommandTool({
         command: "$w = New-Object -ComObject WScript.Shell; $w.SendKeys([char]173)",
       });
       if (!res.ok) throw new Error(res.error);
-      return { ok: true, action: actionName, message: "System audio mute toggled." };
+      return { ok: true, verified: false, action: actionName, message: "Volume mute toggle ki command bheji gayi hai (actual mute state verify nahi ho sakta)." };
     }
     if (commandType === "take_screenshot") {
       const fileName = `Delshiv_Screenshot_${Date.now()}.png`;
@@ -2759,43 +2759,43 @@ export async function systemControlTool(opts = {}) {
 }
 
 const KNOWN_WINDOWS_APPS = {
-  notepad: "Start-Process notepad.exe",
-  calculator: "Start-Process calc.exe",
-  calc: "Start-Process calc.exe",
-  paint: "Start-Process mspaint.exe",
-  mspaint: "Start-Process mspaint.exe",
-  cmd: "Start-Process cmd.exe",
-  terminal: "Start-Process cmd.exe",
-  powershell: "Start-Process powershell.exe",
-  explorer: "Start-Process explorer.exe",
-  "file explorer": "Start-Process explorer.exe",
-  desktop: () => `Start-Process explorer.exe -ArgumentList '"${getDesktopDir().replace(/'/g, "''")}"'`,
-  "task manager": "Start-Process taskmgr.exe",
-  taskmgr: "Start-Process taskmgr.exe",
-  "control panel": "Start-Process control.exe",
-  settings: "Start-Process ms-settings:",
-  camera: "Start-Process microsoft.windows.camera:",
+  notepad: "Start-Process notepad.exe -ErrorAction Stop",
+  calculator: "Start-Process calc.exe -ErrorAction Stop",
+  calc: "Start-Process calc.exe -ErrorAction Stop",
+  paint: "Start-Process mspaint.exe -ErrorAction Stop",
+  mspaint: "Start-Process mspaint.exe -ErrorAction Stop",
+  cmd: "Start-Process cmd.exe -ErrorAction Stop",
+  terminal: "Start-Process cmd.exe -ErrorAction Stop",
+  powershell: "Start-Process powershell.exe -ErrorAction Stop",
+  explorer: "Start-Process explorer.exe -ErrorAction Stop",
+  "file explorer": "Start-Process explorer.exe -ErrorAction Stop",
+  desktop: () => `Start-Process explorer.exe -ArgumentList '"${getDesktopDir().replace(/'/g, "''")}"' -ErrorAction Stop`,
+  "task manager": "Start-Process taskmgr.exe -ErrorAction Stop",
+  taskmgr: "Start-Process taskmgr.exe -ErrorAction Stop",
+  "control panel": "Start-Process control.exe -ErrorAction Stop",
+  settings: "Start-Process ms-settings: -ErrorAction Stop",
+  camera: "Start-Process microsoft.windows.camera: -ErrorAction Stop",
   // Opens the user's own everyday Chrome profile (never the Delshiv debug profile).
-  chrome: "$c = @(\"$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe\", \"${env:ProgramFiles(x86)}\\Google\\Chrome\\Application\\chrome.exe\") | Where-Object { Test-Path $_ } | Select-Object -First 1; if ($c) { Start-Process -FilePath $c } else { Start-Process chrome }",
-  "google chrome": "$c = @(\"$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe\", \"${env:ProgramFiles(x86)}\\Google\\Chrome\\Application\\chrome.exe\") | Where-Object { Test-Path $_ } | Select-Object -First 1; if ($c) { Start-Process -FilePath $c } else { Start-Process chrome }",
-  edge: "Start-Process msedge",
-  "microsoft edge": "Start-Process msedge",
-  vscode: "Start-Process code",
-  "vs code": "Start-Process code",
-  whatsapp: "Start-Process whatsapp:",
-  "whatsapp desktop": "Start-Process whatsapp:",
-  spotify: "Start-Process spotify:",
-  telegram: "Start-Process tg:",
-  discord: "Start-Process discord:",
-  store: "Start-Process ms-windows-store:",
-  "microsoft store": "Start-Process ms-windows-store:",
-  photos: "Start-Process ms-photos:",
-  clock: "Start-Process ms-clock:",
-  mail: "Start-Process outlookmail:",
-  word: "Start-Process winword",
-  excel: "Start-Process excel",
-  powerpoint: "Start-Process powerpnt",
-  outlook: "Start-Process outlook",
+  chrome: "$c = @(\"$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe\", \"${env:ProgramFiles(x86)}\\Google\\Chrome\\Application\\chrome.exe\") | Where-Object { Test-Path $_ } | Select-Object -First 1; if ($c) { Start-Process -FilePath $c -ErrorAction Stop } else { Start-Process chrome -ErrorAction Stop }",
+  "google chrome": "$c = @(\"$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe\", \"${env:ProgramFiles(x86)}\\Google\\Chrome\\Application\\chrome.exe\") | Where-Object { Test-Path $_ } | Select-Object -First 1; if ($c) { Start-Process -FilePath $c -ErrorAction Stop } else { Start-Process chrome -ErrorAction Stop }",
+  edge: "Start-Process msedge -ErrorAction Stop",
+  "microsoft edge": "Start-Process msedge -ErrorAction Stop",
+  vscode: "Start-Process code -ErrorAction Stop",
+  "vs code": "Start-Process code -ErrorAction Stop",
+  whatsapp: "Start-Process whatsapp: -ErrorAction Stop",
+  "whatsapp desktop": "Start-Process whatsapp: -ErrorAction Stop",
+  spotify: "Start-Process spotify: -ErrorAction Stop",
+  telegram: "Start-Process tg: -ErrorAction Stop",
+  discord: "Start-Process discord: -ErrorAction Stop",
+  store: "Start-Process ms-windows-store: -ErrorAction Stop",
+  "microsoft store": "Start-Process ms-windows-store: -ErrorAction Stop",
+  photos: "Start-Process ms-photos: -ErrorAction Stop",
+  clock: "Start-Process ms-clock: -ErrorAction Stop",
+  mail: "Start-Process outlookmail: -ErrorAction Stop",
+  word: "Start-Process winword -ErrorAction Stop",
+  excel: "Start-Process excel -ErrorAction Stop",
+  powerpoint: "Start-Process powerpnt -ErrorAction Stop",
+  outlook: "Start-Process outlook -ErrorAction Stop",
 };
 
 export async function captureScreenTool() {
@@ -3436,12 +3436,29 @@ async function executeToolRaw(payload = {}) {
       if (!key) {
         throw new Error(`Could not understand the application name in "${target}".`);
       }
+      const verifyLaunched = async (extraName = "", targetPath = "") => {
+        return await verifyAppRunning({
+          key,
+          expectedName: extraName,
+          targetPath,
+          runPs: async (psCmd) => {
+            const r = await runCommandTool({ command: psCmd, quiet: true, timeoutMs: 8000 });
+            return r.ok ? r.stdout : "";
+          },
+        });
+      };
+
+      let launchedUnverified = false;
       const rawWinCmd = KNOWN_WINDOWS_APPS[key];
       const winCmd = typeof rawWinCmd === "function" ? rawWinCmd() : rawWinCmd;
       if (winCmd) {
         const cmdRes = await runCommandTool({ command: winCmd, quiet: true });
         if (cmdRes.ok) {
-          return { ok: true, action: actionLabel, via: "desktop", message: `Launched ${key} (desktop app).` };
+          const check = await verifyLaunched(key);
+          if (check.verified) {
+            return { ok: true, verified: true, action: actionLabel, via: "desktop", processName: check.processName, windowTitle: check.windowTitle, message: `Launched ${key} (desktop app verified running).` };
+          }
+          launchedUnverified = true;
         }
       }
       // 2. Installed desktop app: Start Menu / Desktop shortcuts, App Paths, then Store apps.
@@ -3450,7 +3467,11 @@ async function executeToolRaw(payload = {}) {
       if (quick) {
         const openErr = await shell.openPath(quick.target); // .lnk opens the shortcut; .exe starts it
         if (!openErr) {
-          return { ok: true, action: actionLabel, via: "desktop", message: `Launched ${quick.name} (installed desktop app).` };
+          const check = await verifyLaunched(quick.name, quick.target);
+          if (check.verified) {
+            return { ok: true, verified: true, action: actionLabel, via: "desktop", processName: check.processName, windowTitle: check.windowTitle, message: `Launched ${quick.name} (installed desktop app verified running).` };
+          }
+          launchedUnverified = true;
         }
       }
       // 2b. Microsoft Store apps (slower: Get-StartApps).
@@ -3461,15 +3482,23 @@ async function executeToolRaw(payload = {}) {
         found = line ? JSON.parse(line) : null;
       } catch { found = null; }
       if (storeRes.ok && found?.found && found.appId) {
-        const launchRes = await runCommandTool({ command: `Start-Process 'shell:AppsFolder\\${String(found.appId).replace(/'/g, "''")}'`, quiet: true });
+        const launchRes = await runCommandTool({ command: `Start-Process 'shell:AppsFolder\\${String(found.appId).replace(/'/g, "''")}' -ErrorAction Stop`, quiet: true });
         if (launchRes.ok) {
-          return { ok: true, action: actionLabel, via: "desktop", message: `Launched ${found.name} (Microsoft Store app).` };
+          const check = await verifyLaunched(found.name);
+          if (check.verified) {
+            return { ok: true, verified: true, action: actionLabel, via: "desktop", processName: check.processName, windowTitle: check.windowTitle, message: `Launched ${found.name} (Microsoft Store app verified running).` };
+          }
+          launchedUnverified = true;
         }
       }
-      // 3. Not installed: open the web version (known sites, or a web search for the name).
+      // 3. Not verified / not installed: open the web version (known sites, or fail cleanly on web search).
       if (KNOWN_WEB_TARGETS[key]) {
         const web = await openUrlTool({ url: KNOWN_WEB_TARGETS[key] });
-        return { ...web, via: "web", message: `${key} is not installed; opened the web version. ${web.message || ""}`.trim() };
+        return { ...web, via: "web", message: `${key} desktop app nahi khula; web version khola gaya hai. ${web.message || ""}`.trim() };
+      }
+      if (launchedUnverified) {
+        const errMsg = `"${key}" launch command chala, lekin koi running process ya window nahi mila.`;
+        return { ok: false, verified: false, action: actionLabel, error: errMsg };
       }
       const search = await openUrlTool({ url: `https://www.google.com/search?q=${encodeURIComponent(`${key} app download`)}` });
       const notFound = `"${key}" naam ka app nahi mila, isliye app nahi khula. Sirf web search kholi gayi hai.`;

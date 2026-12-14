@@ -144,6 +144,121 @@ export async function findInstalledAppFast(rawKey) {
   return { name: best.name, via: best.via, target: best.target };
 }
 
+const PROCESS_TOKEN_MAP = Object.freeze({
+  calc: ["calculator", "calculatorapp", "applicationframehost"],
+  calculator: ["calculator", "calculatorapp", "applicationframehost"],
+  notepad: ["notepad"],
+  paint: ["mspaint"],
+  mspaint: ["mspaint"],
+  cmd: ["cmd", "windowsterminal", "openconsole"],
+  terminal: ["cmd", "windowsterminal", "openconsole"],
+  powershell: ["powershell", "pwsh", "windowsterminal"],
+  explorer: ["explorer"],
+  "file explorer": ["explorer"],
+  desktop: ["explorer"],
+  "task manager": ["taskmgr"],
+  taskmgr: ["taskmgr"],
+  "control panel": ["control", "explorer"],
+  settings: ["systemsettings", "applicationframehost"],
+  camera: ["windowscamera", "applicationframehost"],
+  code: ["code"],
+  vscode: ["code"],
+  "vs code": ["code"],
+  edge: ["msedge"],
+  "microsoft edge": ["msedge"],
+  chrome: ["chrome"],
+  "google chrome": ["chrome"],
+  word: ["winword"],
+  excel: ["excel"],
+  powerpoint: ["powerpnt"],
+  outlook: ["outlook", "olk"],
+  whatsapp: ["whatsapp"],
+  "whatsapp desktop": ["whatsapp"],
+  spotify: ["spotify"],
+  telegram: ["telegram"],
+  discord: ["discord"],
+  store: ["winstore"],
+  "microsoft store": ["winstore"],
+  photos: ["photos", "microsoftphotos"],
+  clock: ["time", "applicationframehost"],
+});
+
+export function deriveAppVerificationTokens(rawKey, extraName = "", targetPath = "") {
+  const tokens = new Set();
+  const addToken = (val) => {
+    const clean = norm(val);
+    if (clean.length >= 2) tokens.add(clean);
+  };
+  const keyLower = String(rawKey || "").toLowerCase().trim();
+  const normalizedKey = normalizeAppTarget(rawKey);
+  for (const mapped of [
+    ...(PROCESS_TOKEN_MAP[keyLower] || []),
+    ...(PROCESS_TOKEN_MAP[normalizedKey] || []),
+  ]) {
+    addToken(mapped);
+  }
+  addToken(keyLower);
+  addToken(normalizedKey);
+  if (extraName) addToken(extraName);
+  if (targetPath) {
+    const base = path.basename(String(targetPath), path.extname(String(targetPath)));
+    addToken(base);
+  }
+  return [...tokens];
+}
+
+export async function verifyAppRunning({
+  key,
+  expectedName = "",
+  targetPath = "",
+  runPs,
+  attempts = 2,
+  delayMs = 600,
+} = {}) {
+  const tokens = deriveAppVerificationTokens(key, expectedName, targetPath);
+  if (!tokens.length || typeof runPs !== "function") {
+    return { verified: false, error: "Verification check unavailable." };
+  }
+  const psScript = "Get-Process | Select-Object Name, Id, MainWindowTitle | ConvertTo-Json -Compress";
+  const maxTries = Math.max(1, Number(attempts) || 2);
+
+  for (let attempt = 0; attempt < maxTries; attempt++) {
+    if (attempt > 0 && delayMs > 0) {
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+    try {
+      const raw = await runPs(psScript);
+      const trimmed = String(raw || "").trim();
+      if (!trimmed) continue;
+      let list = JSON.parse(trimmed);
+      if (!Array.isArray(list)) list = list ? [list] : [];
+      for (const proc of list) {
+        const pname = norm(proc?.Name);
+        const title = norm(proc?.MainWindowTitle);
+        const matched = tokens.some((tok) => {
+          if (pname && (pname === tok || pname.startsWith(tok) || (tok.length >= 4 && pname.includes(tok)))) return true;
+          if (title && tok.length >= 4 && title.includes(tok)) return true;
+          return false;
+        });
+        if (matched) {
+          return {
+            verified: true,
+            processName: String(proc.Name || ""),
+            pid: Number(proc.Id) || null,
+            windowTitle: String(proc.MainWindowTitle || ""),
+          };
+        }
+      }
+    } catch {
+      /* retry on next attempt */
+    }
+  }
+  return {
+    verified: false,
+    error: `"${key || expectedName || "app"}" launch command chala, lekin koi running process ya window nahi mila.`,
+  };
+}
+
 // Store-app lookup only (Get-StartApps, ~1.5-2 s). Prints one JSON line: {"found":...,"name":...,"appId":...}
 export function buildStoreLaunchPs(rawKey) {
   const keyLit = normalizeAppTarget(rawKey).replace(/'/g, "");
