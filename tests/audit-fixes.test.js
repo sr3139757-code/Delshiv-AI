@@ -8,6 +8,7 @@ import { guardCommand } from "../src/tools/commandGuard.js";
 import { deriveAppVerificationTokens, verifyAppRunning } from "../app-launcher.js";
 import { screenAgentTool, computeScreenDiff } from "../screen-agent.js";
 import { createScheduler, isNonRetryablePayload } from "../scheduler.js";
+import { buildSmartStrategies, hasCommandSideEffect, runWithStrategies } from "../smart-executor.js";
 
 test("Task 1: safety-guard requires confirmation for shutdown, Restart-Computer, Stop-Process, taskkill, reg delete, iex, and delete commands", () => {
   const mustConfirm = [
@@ -247,4 +248,44 @@ test("Task 5: scheduler removes one-shot only after success, retries safe failur
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("Task 6: smart-executor never auto-retries side-effect commands in another shell", async () => {
+  for (const cmd of [
+    "Remove-Item foo.txt",
+    "echo hello > out.txt",
+    "git commit -m 'save'",
+    "mkdir build_dir",
+    "Start-Process calc",
+  ]) {
+    assert.equal(hasCommandSideEffect(cmd), true, `Expected side effect for: ${cmd}`);
+    let psCalls = 0;
+    let cmdCalls = 0;
+    const strategies = buildSmartStrategies({
+      kind: "command",
+      command: cmd,
+      handlers: {
+        desktopDir: "C:\\Users\\test\\Desktop",
+        runPs: async () => { psCalls += 1; return { ok: false, error: "failed in ps" }; },
+        runCmd: async () => { cmdCalls += 1; return { ok: true }; },
+      },
+    });
+    assert.equal(strategies.length, 1);
+    const out = await runWithStrategies(cmd, strategies);
+    assert.equal(out.ok, false);
+    assert.equal(psCalls, 1);
+    assert.equal(cmdCalls, 0);
+  }
+
+  assert.equal(hasCommandSideEffect("Get-ChildItem Desktop/notes"), false);
+  const roStrategies = buildSmartStrategies({
+    kind: "command",
+    command: "Get-ChildItem Desktop/notes",
+    handlers: {
+      desktopDir: "C:\\Users\\test\\Desktop",
+      runPs: async () => ({ ok: true }),
+      runCmd: async () => ({ ok: true }),
+    },
+  });
+  assert.equal(roStrategies.length, 3);
 });

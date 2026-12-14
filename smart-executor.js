@@ -5,6 +5,11 @@ import path from "path";
 
 const WEB_DOMAIN_RE = /^(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|ai|in|co|dev|app|gov|edu|uk|me|tv|gg)(?:[/?#].*)?$/i;
 const FILE_EXT_RE = /\.(?:txt|md|json|js|cjs|mjs|ts|py|csv|log|pdf|doc|docx|xls|xlsx|ppt|pptx|png|jpg|jpeg|gif|webp|mp4|mp3|zip|rar|7z|html|css|xml|yaml|yml|ini|bat|cmd|ps1|vbs|exe)$/i;
+const SIDE_EFFECT_CMD_RE = /\b(?:Remove-Item|rm|rmdir|rd|del|erase|ri|Move-Item|mv|move|Copy-Item|cp|copy|Rename-Item|ren|rni|New-Item|ni|mkdir|md|Set-Content|Add-Content|Out-File|Clear-Content|sc|ac|clc|Start-Process|saps|Stop-Process|spps|taskkill|shutdown|Restart-Computer|Stop-Computer|reg(?:\.exe)?|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|curl|wget|Start-BitsTransfer|Invoke-Expression|iex|Invoke-Command|icm|Set-ExecutionPolicy|schtasks|icacls|takeown|robocopy|netsh|mshta|rundll32)\b|\bgit\s+(?:add|commit|push|pull|reset|checkout|switch|merge|rebase|rm|clean|stash|tag)\b|\bnpm\s+(?:install|i|uninstall|remove|update|publish|run|exec|ci)\b|\bpip\s+(?:install|uninstall)\b|(?:^|[^&])>{1,2}|&&|\|\||;/i;
+
+export function hasCommandSideEffect(cmd) {
+  return SIDE_EFFECT_CMD_RE.test(String(cmd || ""));
+}
 
 export async function runWithStrategies(goal, strategies, log = () => {}) {
   const attempts = [];
@@ -200,6 +205,15 @@ export function buildSmartStrategies({ kind = "auto", target = "", command = "",
   }
 
   // 7. Resilient command execution
+  if (hasCommandSideEffect(cmd)) {
+    return [
+      {
+        name: "PowerShell direct execution (side-effect command: no cross-shell retry)",
+        run: () => handlers.runPs(cmd),
+      },
+    ];
+  }
+
   const desktopDir = String(handlers?.desktopDir || "").trim();
   const quotedDesktopPs = desktopDir ? `'${desktopDir.replace(/'/g, "''")}'` : "";
   const fixedDesktopCmd = desktopDir
