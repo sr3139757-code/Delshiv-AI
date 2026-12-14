@@ -585,22 +585,20 @@
   <div class="overlay" id="memoryViewerModal">
     <div class="modal" style="max-width:740px">
       <div class="mhead">
-        <h3>🧠 HYBRID VECTOR RAG MEMORY</h3>
+        <h3>🧠 HUMAN-LIKE MEMORY</h3>
         <button class="ibtn" data-close>✕</button>
       </div>
-      <div class="sub">Semantic vector embeddings + temporal retention decay across facts, session summaries &amp; past chats (sensitive keys/OTPs/cards are never stored).</div>
+      <div class="sub">Semantic (facts), Episodic (experiences) &amp; Procedural (learned rules) with 3-gram + 7-day recency recall and reflection (<code>/memory</code>, <code>/bhulo &lt;id&gt;</code>, <code>/socho</code>).</div>
       <div id="memoryRagStatsBar" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;margin-bottom:10px;border-radius:8px;border:1px solid rgba(56,189,248,0.22);background:rgba(7,16,27,0.75);font-size:11px;color:#cbd5e1">
-        <span id="memoryRagStatsText">Vector Index: checking...</span>
-        <button type="button" class="btn-ghost" id="btnMemoryBackfill" style="padding:4px 10px;font-size:11px">⚡ Sync Vectors</button>
+        <span id="memoryRagStatsText">Memory: checking...</span>
+        <button type="button" class="btn-ghost" id="btnMemoryReflect" style="padding:4px 10px;font-size:11px">🧠 Reflect (/socho)</button>
       </div>
       <div style="display:flex;gap:8px;margin-bottom:10px">
-        <input id="memorySemanticSearchInput" type="text" placeholder="Test semantic RAG search (e.g. 'editor theme preference' or 'kal kis project pe kaam kiya')..." style="flex:1;padding:7px 10px;border-radius:8px;border:1px solid rgba(56,189,248,0.28);background:#07101b;color:#e2e8f0;font-size:12px">
-        <button type="button" class="btn-main" id="btnMemorySemanticSearch" style="padding:6px 12px;font-size:11px">Search RAG</button>
+        <input id="memorySemanticSearchInput" type="text" placeholder="Recall memory (3-gram + recency + procedural boost)..." style="flex:1;padding:7px 10px;border-radius:8px;border:1px solid rgba(56,189,248,0.28);background:#07101b;color:#e2e8f0;font-size:12px">
+        <button type="button" class="btn-main" id="btnMemorySemanticSearch" style="padding:6px 12px;font-size:11px">Recall</button>
         <button type="button" class="btn-ghost" id="btnMemorySemanticReset" style="padding:6px 10px;font-size:11px">All</button>
       </div>
-      <div id="memoryViewerList" style="max-height:300px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;margin-bottom:12px"></div>
-      <div class="mtitle">RECENT MEMORY &amp; VECTOR AUDIT LOG</div>
-      <pre id="memoryAuditList" class="diag-stack-box" style="max-height:110px;overflow-y:auto;font-size:11px"></pre>
+      <div id="memoryViewerList" style="max-height:360px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;margin-bottom:12px"></div>
       <div class="mfoot">
         <button type="button" class="btn-ghost" data-close>CLOSE</button>
       </div>

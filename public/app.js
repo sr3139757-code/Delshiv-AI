@@ -2072,15 +2072,16 @@ const DELSHIV_TOOL_DECLARATIONS = [
   },
   {
     name: "memory",
-    description: "Long-term SQLite personal memory across sessions. Supports voice commands: 'ye yaad rakho' (remember), 'ye bhool jao' (forget), 'tumhe mere baare mein kya yaad hai?' (recall), 'meri saari memory dikhao' (list), or 'memory viewer kholo' (viewer).",
+    description: "Human-like SQLite memory across sessions (semantic facts, episodic experiences, procedural rules). Supports 'ye yaad rakho' (remember), 'ye bhool jao' (forget), 'kya yaad hai?' (recall), 'meri memory dikhao' (list), 'socho / reflect' (reflect), or 'memory viewer kholo' (viewer).",
     parameters: {
       type: "OBJECT",
       properties: {
-        operation: { type: "STRING", description: "remember, recall, list, edit, forget, or viewer" },
-        text: { type: "STRING", description: "Fact to remember" },
+        operation: { type: "STRING", description: "remember, recall, list, edit, forget, reflect, forget_old, or viewer" },
+        text: { type: "STRING", description: "Memory text to remember" },
+        type: { type: "STRING", description: "semantic, episodic, or procedural" },
+        importance: { type: "NUMBER", description: "Importance score from 0.0 to 1.0" },
         query: { type: "STRING", description: "Search query for recall/forget" },
-        tags: { type: "STRING", description: "Comma-separated tags" },
-        id: { type: "STRING", description: "Memory id for forget" }
+        id: { type: "STRING", description: "Memory id for edit/forget" }
       },
       required: ["operation"]
     }
@@ -4096,7 +4097,7 @@ async function sendVoiceTurnAudio(wavBase64) {
     persistChatMessage("bot", replyText);
     speakTextFallback(replyText);
     if (window.delshivHost?.memoryAutoExtract) {
-      void window.delshivHost.memoryAutoExtract({ userText: cleanHeard, assistantText: replyText })
+      void window.delshivHost.memoryAutoExtract({ userText: cleanHeard, assistantText: replyText, memoriesText: retrievedMemoriesText })
         .then((ae) => {
           if (ae?.saved) {
             logRow("<b>Memory</b>: saved new fact", "ok");
@@ -4301,7 +4302,7 @@ async function sendTextChatTurn(text, { attachedUploadIds = [] } = {}) {
       speakTextFallback(res.text);
     }
     if (window.delshivHost?.memoryAutoExtract) {
-      void window.delshivHost.memoryAutoExtract({ userText: clean, assistantText: res.text })
+      void window.delshivHost.memoryAutoExtract({ userText: clean, assistantText: res.text, memoriesText: turnMemoriesText })
         .then((ae) => {
           if (ae?.saved) {
             logRow("<b>Memory</b>: saved new fact", "ok");
@@ -5193,6 +5194,61 @@ $("#form").onsubmit = async e => {
     bubble("bot", msg);
     persistChatMessage("bot", msg);
     logRow(`<b>Stopped</b>: ${escapeHtml(stopRes.message)}`, "ok");
+    return;
+  }
+  if (/^\/memory$/i.test(rawDraft)) {
+    $("#input").value = "";
+    bubble("user", rawDraft);
+    persistChatMessage("user", rawDraft);
+    try {
+      const mRes = await window.delshivHost?.memoryFacts?.({ limit: 100 });
+      const items = Array.isArray(mRes?.items) ? mRes.items : [];
+      const text = items.length
+        ? items.map((m) => `[${m.id}] (${m.type || m.category}) ${m.text || m.fact}`).join("\n")
+        : "Abhi koi yaad save nahi hai.";
+      bubble("bot", text);
+      persistChatMessage("bot", text);
+      void openMemoryViewer();
+    } catch (err) {
+      addNote(`⚠️ Memory load failed: ${err?.message || err}`, "err");
+    }
+    return;
+  }
+  if (/^\/bhulo\s+.+$/i.test(rawDraft)) {
+    $("#input").value = "";
+    bubble("user", rawDraft);
+    persistChatMessage("user", rawDraft);
+    const targetId = rawDraft.replace(/^\/bhulo\s+/i, "").trim();
+    try {
+      const dRes = await window.delshivHost?.memoryDeleteFact?.({ id: targetId });
+      const msg = dRes?.ok
+        ? `🗑️ Bhool gaya [${dRes.removed?.id}]: ${dRes.removed?.text || targetId}`
+        : `⚠️ ${dRes?.error || "Memory delete nahi ho payi."}`;
+      bubble("bot", msg);
+      persistChatMessage("bot", msg);
+      void refreshLiveProfileTiles();
+    } catch (err) {
+      addNote(`⚠️ Memory delete failed: ${err?.message || err}`, "err");
+    }
+    return;
+  }
+  if (/^\/socho$/i.test(rawDraft)) {
+    $("#input").value = "";
+    bubble("user", rawDraft);
+    persistChatMessage("user", rawDraft);
+    try {
+      const rRes = await window.delshivHost?.memoryReflect?.();
+      const msg = rRes?.skipped
+        ? `🧠 ${rRes.reason || "Reflection skipped."}`
+        : rRes?.ok
+          ? `🧠 Reflection complete: +${rRes.addedCount || 0} rule(s), ${rRes.updatedCount || 0} updated, ${rRes.deletedCount || 0} deleted (${rRes.markedSeen || 0} anubhav processed).`
+          : `⚠️ Reflection failed: ${rRes?.error || "Unknown error"}`;
+      bubble("bot", msg);
+      persistChatMessage("bot", msg);
+      void refreshLiveProfileTiles();
+    } catch (err) {
+      addNote(`⚠️ Reflection failed: ${err?.message || err}`, "err");
+    }
     return;
   }
   if (pendingUploads.some((u) => u.status === "uploading" || u.status === "processing")) {
@@ -6641,54 +6697,52 @@ async function bootstrapMemoryDb({ restoreUi = true } = {}) {
   } catch { /* non-fatal */ }
 }
 
-function renderMemoryStatsBar(vs) {
+function renderMemoryStatsBar(stats) {
   const statsEl = $("#memoryRagStatsText");
   if (!statsEl) return;
-  if (!vs || typeof vs !== "object") {
-    statsEl.textContent = "Vector Index: unavailable";
+  if (!stats || typeof stats !== "object") {
+    statsEl.textContent = "Memory: unavailable";
     return;
   }
-  const f = vs.tiers?.facts || { embedded: 0, total: 0, pending: 0 };
-  const s = vs.tiers?.summaries || { embedded: 0, total: 0, pending: 0 };
-  const m = vs.tiers?.messages || { embedded: 0, pending: 0 };
-  const pendingTotal = (Number(f.pending) || 0) + (Number(s.pending) || 0) + (Number(m.pending) || 0);
   statsEl.innerHTML =
-    `<b>Vectors:</b> ${Number(vs.totalVectors) || 0} (${Number(vs.embeddingDims) || 768}-dim) • ` +
-    `<b>Facts:</b> ${Number(f.embedded) || 0}/${Number(f.total) || 0} • ` +
-    `<b>Summaries:</b> ${Number(s.embedded) || 0}/${Number(s.total) || 0} • ` +
-    `<b>Chat Turns:</b> ${Number(m.embedded) || 0}` +
-    (pendingTotal > 0 ? ` • <span style="color:#fbbf24">${pendingTotal} unindexed</span>` : ` • <span style="color:#34d399">Synced</span>`);
+    `<b>Total:</b> ${Number(stats.total) || 0} • ` +
+    `<span style="color:#38bdf8"><b>Semantic:</b> ${Number(stats.semantic) || 0}</span> • ` +
+    `<span style="color:#fbbf24"><b>Episodic:</b> ${Number(stats.episodic) || 0}</span> • ` +
+    `<span style="color:#34d399"><b>Procedural:</b> ${Number(stats.procedural) || 0}</span>` +
+    (Number(stats.unseenEpisodic) > 0 ? ` • <span style="color:#a78bfa">${Number(stats.unseenEpisodic)} unseen</span>` : "");
 }
 
 function renderMemoryFactCards(items, isSearchMode = false) {
   const listEl = $("#memoryViewerList");
   if (!listEl) return;
   if (!Array.isArray(items) || !items.length) {
-    listEl.innerHTML = `<div style="color:var(--muted);padding:12px">${isSearchMode ? "No matching memories found for this semantic query." : "No long-term facts saved yet."}</div>`;
+    listEl.innerHTML = `<div style="color:var(--muted);padding:12px">${isSearchMode ? "Koi milti-julti yaad nahi mili." : "Abhi koi yaad save nahi hai."}</div>`;
     return;
   }
+  const typeBadgeStyle = {
+    procedural: "background:rgba(16,185,129,0.18);color:#34d399",
+    episodic: "background:rgba(245,158,11,0.18);color:#fbbf24",
+    semantic: "background:rgba(56,189,248,0.18);color:#38bdf8",
+  };
   listEl.innerHTML = items.map((m) => {
-    const vecBadge = m.has_vector
-      ? `<span style="padding:1px 6px;border-radius:4px;background:rgba(16,185,129,0.18);color:#34d399;font-size:10px">VEC</span>`
-      : `<span style="padding:1px 6px;border-radius:4px;background:rgba(245,158,11,0.18);color:#fbbf24;font-size:10px">LEX</span>`;
-    const retentionPct = m.temporal_score !== undefined && m.temporal_score !== null
-      ? ` • Retention ${Math.round(Number(m.temporal_score) * 100)}%`
-      : "";
-    const simBadge = m.semantic_score !== undefined && m.semantic_score !== null
-      ? ` • Semantic ${Math.round(Number(m.semantic_score) * 100)}%`
-      : (m.rag_score !== undefined && isSearchMode ? ` • Score ${Math.round(Number(m.rag_score) * 100)}%` : "");
-    const recalls = Number(m.access_count) > 0 ? ` • Recalled ${Number(m.access_count)}x` : "";
+    const typ = String(m.type || m.category || "semantic").toLowerCase();
+    const badgeCss = typeBadgeStyle[typ] || typeBadgeStyle.semantic;
+    const impVal = Number(m.importance);
+    const impText = Number.isFinite(impVal) ? impVal.toFixed(2) : "0.50";
+    const usesCount = Number(m.uses) || 0;
+    const scoreText = isSearchMode && m.score !== undefined ? ` • Score ${Number(m.score).toFixed(2)}` : "";
+    const memText = String(m.text || m.fact || "");
     return `
       <div style="border:1px solid rgba(56,189,248,0.2);border-radius:10px;padding:10px;background:rgba(15,23,42,0.55);display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
         <div style="flex:1">
           <div style="font-size:11px;color:var(--cyan);margin-bottom:4px;display:flex;flex-wrap:wrap;align-items:center;gap:6px">
-            ${vecBadge}
-            <span>[${escapeHtml(m.category)}] • Importance ${Number(m.importance) || 3}/5${escapeHtml(retentionPct)}${escapeHtml(simBadge)}${escapeHtml(recalls)} • #${Number(m.id)}</span>
+            <span style="padding:1px 6px;border-radius:4px;${badgeCss};font-size:10px;font-weight:700">${escapeHtml(typ.toUpperCase())}</span>
+            <span>#${Number(m.id)} • Imp ${escapeHtml(impText)} • Uses ${usesCount}${escapeHtml(scoreText)}</span>
           </div>
-          <div style="font-size:13px;color:#e2e8f0">${escapeHtml(m.fact)}</div>
+          <div style="font-size:13px;color:#e2e8f0">${escapeHtml(memText)}</div>
         </div>
         <div style="display:flex;gap:6px;flex-shrink:0">
-          <button type="button" class="ibtn" data-mem-edit="${Number(m.id)}" data-mem-text="${escapeHtml(m.fact)}">✎</button>
+          <button type="button" class="ibtn" data-mem-edit="${Number(m.id)}" data-mem-text="${escapeHtml(memText)}">✎</button>
           <button type="button" class="ibtn" data-mem-del="${Number(m.id)}" style="color:var(--red)">🗑</button>
         </div>
       </div>
@@ -6698,21 +6752,17 @@ function renderMemoryFactCards(items, isSearchMode = false) {
 
 async function openMemoryViewer() {
   const listEl = $("#memoryViewerList");
-  const auditEl = $("#memoryAuditList");
   if (!listEl || !window.delshivHost?.memoryFacts) return;
   openModal("memoryViewerModal");
-  listEl.innerHTML = `<div style="color:var(--muted)">Loading memories &amp; vector index...</div>`;
+  listEl.innerHTML = `<div style="color:var(--muted)">Loading human-like memory...</div>`;
   const res = await window.delshivHost.memoryFacts({ limit: 200 });
-  renderMemoryStatsBar(res?.vectorStats);
+  renderMemoryStatsBar(res?.stats);
   const activeQuery = $("#memorySemanticSearchInput")?.value?.trim() || "";
   if (activeQuery && window.delshivHost?.memoryRetrieve) {
     const sr = await window.delshivHost.memoryRetrieve({ query: activeQuery, limit: 12 });
     renderMemoryFactCards(sr?.items || [], true);
   } else {
     renderMemoryFactCards(res?.items || [], false);
-  }
-  if (auditEl) {
-    auditEl.textContent = (res?.audit || []).map((a) => `[${new Date(a.created_at).toLocaleTimeString()}] ${a.action}: ${a.detail}`).join("\n") || "No audit entries yet.";
   }
 }
 
@@ -6725,7 +6775,7 @@ async function runMemoryViewerSemanticSearch() {
     return;
   }
   if (!window.delshivHost?.memoryRetrieve) return;
-  listEl.innerHTML = `<div style="color:var(--muted)">Running hybrid vector + temporal RAG search...</div>`;
+  listEl.innerHTML = `<div style="color:var(--muted)">Recalling matching memories...</div>`;
   try {
     const sr = await window.delshivHost.memoryRetrieve({ query: q, limit: 12 });
     renderMemoryFactCards(sr?.items || [], true);
@@ -6756,23 +6806,26 @@ if ($("#memorySemanticSearchInput")) {
     }
   });
 }
-if ($("#btnMemoryBackfill")) {
-  $("#btnMemoryBackfill").onclick = async () => {
-    const btn = $("#btnMemoryBackfill");
-    if (!btn || !window.delshivHost?.memoryBackfill) return;
+if ($("#btnMemoryReflect")) {
+  $("#btnMemoryReflect").onclick = async () => {
+    const btn = $("#btnMemoryReflect");
+    if (!btn || !window.delshivHost?.memoryReflect) return;
     const prevText = btn.textContent;
     btn.disabled = true;
-    btn.textContent = "⏳ Indexing...";
+    btn.textContent = "⏳ Thinking...";
     try {
-      const bf = await window.delshivHost.memoryBackfill({ batchSize: 25, maxItems: 200 });
-      if (bf?.ok) {
-        addNote(`🧠 Vector index synced (${bf.totalEmbedded || 0} newly embedded).`, "ok");
+      const rf = await window.delshivHost.memoryReflect();
+      if (rf?.skipped) {
+        addNote(`🧠 ${rf.reason || "Reflection skipped."}`, "");
+      } else if (rf?.ok) {
+        addNote(`🧠 Reflection complete: +${rf.addedCount || 0} rule(s), ${rf.updatedCount || 0} updated, ${rf.deletedCount || 0} deleted.`, "ok");
+        void refreshLiveProfileTiles();
         await openMemoryViewer();
       } else {
-        addNote(`⚠️ Vector sync skipped: ${bf?.reason || bf?.error || "Check API key"}`, "err");
+        addNote(`⚠️ Reflection failed: ${rf?.error || "Check API key"}`, "err");
       }
     } catch (err) {
-      addNote(`⚠️ Vector sync error: ${err?.message || String(err)}`, "err");
+      addNote(`⚠️ Reflection error: ${err?.message || String(err)}`, "err");
     } finally {
       btn.disabled = false;
       btn.textContent = prevText;

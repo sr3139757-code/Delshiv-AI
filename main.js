@@ -21,7 +21,6 @@ import { createUploadAnalyzer } from "./src/files/uploadAnalyzer.js";
 import { createBackgroundPool } from "./src/workers/backgroundPool.js";
 import { createMacroStore, buildBriefingText } from "./automation.js";
 import { resolveTargetDir, findDuplicates, planOrganize, applyOrganize, undoOrganize } from "./file-organizer.js";
-import { createMemoryStore } from "./memory-store.js";
 import { queryDocument } from "./document-qa.js";
 import { manageWindows, automateInput, waitForElement, stopAutomation } from "./window-automation.js";
 import { getSystemHealthSummary, listProcesses, killProcess, listListeningPorts, freePort, pingHost } from "./system-health.js";
@@ -178,7 +177,6 @@ let pluginLoader = null;
 
 let ruleEngine = null;
 
-let memoryStore = null;
 let quickBarWin = null;
 
 let macroStore = null;
@@ -1946,65 +1944,72 @@ export async function memoryTool(opts = {}) {
   const operation = String(o.operation || "list").toLowerCase().trim();
   const actionName = `memory (${operation})`;
   try {
-    if (memoryDb) {
-      if (operation === "viewer") {
-        sendToRenderer("delshiv:open-memory-viewer");
-        return { ok: true, action: actionName, items: memoryDb.listFacts(50), message: "Opened Memory Viewer." };
-      }
-      if (operation === "remember" || operation === "add" || operation === "save") {
-        const res = await memoryDb.saveOrUpdateFactAsync({
-          fact: o.text || o.fact || o.target,
-          category: o.category || "general",
-          importance: o.importance || 4,
-          apiKey: readStoredApiKey(),
-        });
-        if (res.skipped) throw new Error("Cannot save empty or sensitive info (passwords/OTPs/keys/cards).");
-        return {
-          ok: true,
-          action: actionName,
-          item: res.item,
-          message: res.duplicate ? `Already remembered: "${res.item.fact}"` : res.updated ? `Updated memory: "${res.item.fact}"` : `Remembered: "${res.item.fact}"`,
-        };
-      }
-      if (operation === "recall" || operation === "search") {
-        const items = await memoryDb.retrieveRelevantMemoriesAsync(o.query || o.text || o.target || "", {
-          limit: Number(o.limit) || 6,
-          apiKey: readStoredApiKey(),
-        });
-        return { ok: true, action: actionName, items, message: items.length ? `Found ${items.length} relevant memory item(s).` : "No matching memories found." };
-      }
-      if (operation === "list") {
-        const items = memoryDb.listFacts(Number(o.limit) || 30);
-        return { ok: true, action: actionName, items, vectorStats: memoryDb.getVectorStats(), message: items.length ? `${items.length} saved memor(ies).` : "No memories saved yet." };
-      }
-      if (operation === "edit" || operation === "update") {
-        const item = memoryDb.updateFact(o.id, { fact: o.text || o.fact, category: o.category, importance: o.importance, apiKey: readStoredApiKey() });
-        return { ok: true, action: actionName, item, message: `Updated memory #${item.id}: "${item.fact}"` };
-      }
-      if (operation === "forget" || operation === "delete") {
-        const removed = memoryDb.deleteFact(o.id || o.query || o.text || o.target);
-        return { ok: true, action: actionName, removed, message: `Forgot: "${removed.fact}"` };
-      }
-      throw new Error(`Unsupported memory operation "${operation}". Valid: remember, recall, list, edit, forget, viewer.`);
+    if (!memoryDb) throw new Error("Memory database is not initialised.");
+    if (operation === "viewer") {
+      sendToRenderer("delshiv:open-memory-viewer");
+      return { ok: true, action: actionName, items: memoryDb.listMemories(50), stats: memoryDb.getMemoryStats(), message: "Opened Memory Viewer." };
     }
-    if (!memoryStore) throw new Error("Memory store is not initialised.");
     if (operation === "remember" || operation === "add" || operation === "save") {
-      const { item, duplicate } = memoryStore.remember(o.text || o.fact || o.target, o.tags);
-      return { ok: true, action: actionName, item, duplicate, message: duplicate ? `Already remembered: "${item.text}"` : `Remembered: "${item.text}"` };
+      const res = memoryDb.addMemory({
+        text: o.text || o.fact || o.target,
+        type: o.type || o.category || "semantic",
+        importance: o.importance !== undefined ? o.importance : 0.7,
+      });
+      if (res.skipped) throw new Error("Cannot save empty or sensitive info (passwords/OTPs/keys/cards).");
+      return {
+        ok: true,
+        action: actionName,
+        item: res.item,
+        message: res.duplicate ? `Already remembered: "${res.item.text}"` : `Remembered (${res.item.type}): "${res.item.text}"`,
+      };
     }
     if (operation === "recall" || operation === "search") {
-      const items = memoryStore.recall(o.query || o.text || o.target || "", Number(o.limit) || 6);
-      return { ok: true, action: actionName, items, message: items.length ? `Found ${items.length} memory item(s).` : "No matching memories found." };
+      const recalled = memoryDb.recall(o.query || o.text || o.target || "", Number(o.limit) || 8);
+      return {
+        ok: true,
+        action: actionName,
+        items: recalled.items,
+        message: recalled.items.length ? `Recalled ${recalled.items.length} memory item(s).` : "No matching memories found.",
+      };
     }
     if (operation === "list") {
-      const items = memoryStore.list(Number(o.limit) || 20);
-      return { ok: true, action: actionName, items, message: items.length ? `${items.length} saved memor(ies).` : "No memories saved yet." };
+      const items = memoryDb.listMemories(Number(o.limit) || 50);
+      return {
+        ok: true,
+        action: actionName,
+        items,
+        stats: memoryDb.getMemoryStats(),
+        message: items.length ? `${items.length} saved memor(ies).` : "No memories saved yet.",
+      };
+    }
+    if (operation === "edit" || operation === "update") {
+      const item = memoryDb.updateMemory(o.id, {
+        text: o.text || o.fact,
+        type: o.type || o.category,
+        importance: o.importance,
+      });
+      return { ok: true, action: actionName, item, message: `Updated memory #${item.id}: "${item.text}"` };
     }
     if (operation === "forget" || operation === "delete") {
-      const removed = memoryStore.forget(o.id || o.query || o.text || o.target);
-      return { ok: true, action: actionName, removed, message: `Forgot: "${removed.text}"` };
+      const removed = memoryDb.deleteMemory(o.id || o.query || o.text || o.target);
+      return { ok: true, action: actionName, removed, message: `Forgot #${removed.id}: "${removed.text}"` };
     }
-    throw new Error(`Unsupported memory operation "${operation}". Valid: remember, recall, list, forget.`);
+    if (operation === "reflect" || operation === "socho") {
+      const refRes = await memoryDb.reflect({ apiKey: readStoredApiKey() });
+      return {
+        ok: refRes.ok !== false,
+        action: actionName,
+        ...refRes,
+        message: refRes.skipped
+          ? (refRes.reason || "Kam se kam 3 naye episodic anubhav chahiye.")
+          : `Reflection done: +${refRes.addedCount || 0} rule(s), ${refRes.updatedCount || 0} updated, ${refRes.deletedCount || 0} deleted.`,
+      };
+    }
+    if (operation === "forget_old") {
+      const fRes = memoryDb.forget(Number(o.maxAgeDays) || 30);
+      return { ok: true, action: actionName, ...fRes, message: `Pruned ${fRes.forgottenCount || 0} old unused memory item(s).` };
+    }
+    throw new Error(`Unsupported memory operation "${operation}". Valid: remember, recall, list, edit, forget, reflect, forget_old, viewer.`);
   } catch (err) {
     const logEntry = logBackendError(actionName, err, { source: "main.js:memory" });
     return { ok: false, action: actionName, error: err?.message || String(err), logEntry };
@@ -3070,11 +3075,11 @@ async function handleToolOrCommandExecution(payload = {}) {
       return makeStoppedResult();
     }
     activityLog?.record({ tool, payload, decision, ok: Boolean(res?.ok), error: res?.ok ? undefined : res?.error, ms: Date.now() - started });
-    // Remember what actually happened, so later replies can refer to past results. Only real successes, no payload data.
-    if (res?.ok && memoryDb && typeof memoryDb.saveOrUpdateFact === "function" && !/^(readScreen|read_screen|getToolActivity|systemHealth|webSearch|getErrorLogs|searchFiles|globFiles|readFile|read_file|search_files|glob_files)$/i.test(tool)) {
+    // Save real tool results as episodic experiences so reflect() can learn procedural rules.
+    if (res?.ok && memoryDb && typeof memoryDb.addMemory === "function" && !/^(readScreen|read_screen|getToolActivity|systemHealth|webSearch|getErrorLogs|searchFiles|globFiles|readFile|read_file|search_files|glob_files|memory|memoryReview)$/i.test(tool)) {
       try {
         const what = String(res.message || res.action || tool).replace(/\s+/g, " ").slice(0, 160);
-        memoryDb.saveOrUpdateFact({ fact: `Delshiv ne ${tool} chalaya: ${what}`, category: "action_result", importance: 2 });
+        memoryDb.addMemory({ text: `Delshiv ne ${tool} chalaya: ${what}`, type: "episodic", importance: 0.45 });
       } catch (memErr) {
         logBackendError("action-result memory", memErr, { source: "main.js:handleToolOrCommandExecution" });
       }
@@ -4504,38 +4509,6 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
   }
 
   try {
-    memoryStore = createMemoryStore({ filePath: APP_PATHS.memoriesJson, log: (a, e) => logBackendError(a, e, { source: "memory" }) });
-  } catch (err) {
-    logBackendError("memory-store [init]", err);
-  }
-
-  // One-time legacy migration from memories.json into SQLite memoryDb
-  try {
-    const migrationFlag = APP_PATHS.legacyMemoryFlag;
-    if (memoryDb && memoryStore && !fs.existsSync(migrationFlag)) {
-      const legacyItems = memoryStore.list();
-      if (legacyItems.length > 0) {
-        memoryDb.importLegacyFacts(legacyItems, { apiKey: readStoredApiKey() });
-      }
-      atomicWriteText(migrationFlag, new Date().toISOString());
-    }
-    // Schedule gentle background vector backfill on startup for any unindexed SQLite memories/summaries/messages
-    if (memoryDb) {
-      const initBackfillTimer = setTimeout(() => {
-        const startupKey = readStoredApiKey();
-        if (startupKey && memoryDb) {
-          void memoryDb.backfillEmbeddings({ apiKey: startupKey, batchSize: 25, maxItems: 200 }).catch((bfErr) => {
-            logBackendError("memory-db [startup-backfill]", bfErr, { source: "memory-db" });
-          });
-        }
-      }, 3500);
-      if (typeof initBackfillTimer.unref === "function") initBackfillTimer.unref();
-    }
-  } catch (err) {
-    logBackendError("memory-migration [init]", err);
-  }
-
-  try {
     macroStore = createMacroStore({ filePath: APP_PATHS.macros, log: (a, e) => logBackendError(a, e, { source: "macros" }) });
   } catch (err) {
     logBackendError("macro-store [init]", err);
@@ -4591,8 +4564,13 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
     try {
       const safeOpts = opts && typeof opts === "object" ? opts : {};
       if (!memoryDb) return { ok: false, saved: false };
-      const res = await memoryDb.autoExtractMemory({ ...safeOpts, apiKey: readStoredApiKey() });
-      return { ok: true, ...res };
+      const res = await memoryDb.learn({
+        userText: safeOpts.userText || "",
+        assistantText: safeOpts.assistantText || "",
+        memoriesText: safeOpts.memoriesText || "",
+        apiKey: readStoredApiKey(),
+      });
+      return { ok: res.ok !== false, ...res };
     } catch (err) {
       logBackendError("delshiv:memory-auto-extract", err);
       return { ok: false, saved: false };
@@ -4602,11 +4580,8 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
     try {
       const safeOpts = opts && typeof opts === "object" ? opts : {};
       if (!memoryDb) return { ok: false, items: [] };
-      const items = await memoryDb.retrieveRelevantMemoriesAsync(safeOpts.query || "", {
-        limit: safeOpts.limit || 6,
-        apiKey: readStoredApiKey(),
-      });
-      return { ok: true, items };
+      const recalled = memoryDb.recall(safeOpts.query || "", safeOpts.limit || 8);
+      return { ok: true, items: recalled.items, text: recalled.text };
     } catch (err) {
       logBackendError("delshiv:memory-retrieve", err);
       return { ok: false, items: [] };
@@ -4616,10 +4591,9 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
     try {
       const safeOpts = opts && typeof opts === "object" ? opts : {};
       if (!memoryDb) return { ok: false, items: [] };
-      const items = await memoryDb.searchPastChatsAsync(safeOpts.query || "", {
+      const items = memoryDb.searchPastChats(safeOpts.query || "", {
         excludeSessionId: safeOpts.excludeSessionId || "",
         limit: safeOpts.limit || 8,
-        apiKey: readStoredApiKey(),
       });
       return { ok: true, items };
     } catch (err) {
@@ -4634,10 +4608,8 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
       return await memoryDb.retrieveRagContext({
         query: safeOpts.query || "",
         excludeSessionId: safeOpts.excludeSessionId || "",
-        factLimit: safeOpts.factLimit || 6,
-        summaryLimit: safeOpts.summaryLimit || 3,
+        factLimit: safeOpts.factLimit || 8,
         chatLimit: safeOpts.chatLimit || 6,
-        apiKey: readStoredApiKey(),
       });
     } catch (err) {
       logBackendError("delshiv:memory-rag-context", err);
@@ -4647,46 +4619,49 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
   ipcMain.handle("delshiv:memory-rag-stats", requireAuth(() => {
     try {
       if (!memoryDb) return { ok: false, error: "memoryDb not initialised" };
-      return { ok: true, stats: memoryDb.getVectorStats() };
+      return { ok: true, stats: memoryDb.getMemoryStats() };
     } catch (err) {
       logBackendError("delshiv:memory-rag-stats", err);
       return { ok: false, error: err?.message || String(err) };
     }
   }));
-  ipcMain.handle("delshiv:memory-backfill", requireAuth(async (_evt, opts = {}) => {
+  ipcMain.handle("delshiv:memory-reflect", requireAuth(async () => {
     try {
-      const safeOpts = opts && typeof opts === "object" ? opts : {};
       if (!memoryDb) return { ok: false, error: "memoryDb not initialised" };
-      return await memoryDb.backfillEmbeddings({
-        apiKey: readStoredApiKey(),
-        batchSize: safeOpts.batchSize || 25,
-        maxItems: safeOpts.maxItems || 200,
-      });
+      return await memoryDb.reflect({ apiKey: readStoredApiKey() });
     } catch (err) {
-      logBackendError("delshiv:memory-backfill", err);
+      logBackendError("delshiv:memory-reflect", err);
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }));
+  ipcMain.handle("delshiv:memory-forget-old", requireAuth(() => {
+    try {
+      if (!memoryDb) return { ok: false, error: "memoryDb not initialised" };
+      return memoryDb.forget(30);
+    } catch (err) {
+      logBackendError("delshiv:memory-forget-old", err);
       return { ok: false, error: err?.message || String(err) };
     }
   }));
   ipcMain.handle("delshiv:memory-facts", requireAuth((_evt, opts = {}) => {
     try {
       const safeOpts = opts && typeof opts === "object" ? opts : {};
-      if (!memoryDb) return { ok: false, items: [], audit: [], vectorStats: null };
+      if (!memoryDb) return { ok: false, items: [], stats: null };
       return {
         ok: true,
-        items: memoryDb.listFacts(safeOpts.limit || 100),
-        audit: memoryDb.getAuditLog(25),
-        vectorStats: memoryDb.getVectorStats(),
+        items: memoryDb.listMemories(safeOpts.limit || 200),
+        stats: memoryDb.getMemoryStats(),
       };
     } catch (err) {
       logBackendError("delshiv:memory-facts", err);
-      return { ok: false, error: err?.message || String(err), items: [], audit: [], vectorStats: null };
+      return { ok: false, error: err?.message || String(err), items: [], stats: null };
     }
   }));
   ipcMain.handle("delshiv:memory-update-fact", requireAuth((_evt, opts = {}) => {
     try {
       const safeOpts = opts && typeof opts === "object" ? opts : {};
       if (!memoryDb) throw new Error("memoryDb not initialised");
-      return { ok: true, item: memoryDb.updateFact(safeOpts.id, { ...safeOpts, apiKey: readStoredApiKey() }) };
+      return { ok: true, item: memoryDb.updateMemory(safeOpts.id, safeOpts) };
     } catch (err) {
       logBackendError("delshiv:memory-update-fact", err);
       return { ok: false, error: err?.message || String(err) };
@@ -4696,7 +4671,7 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
     try {
       const safeOpts = opts && typeof opts === "object" ? opts : {};
       if (!memoryDb) throw new Error("memoryDb not initialised");
-      return { ok: true, removed: memoryDb.deleteFact(safeOpts.id) };
+      return { ok: true, removed: memoryDb.deleteMemory(safeOpts.id) };
     } catch (err) {
       logBackendError("delshiv:memory-delete-fact", err);
       return { ok: false, error: err?.message || String(err) };
@@ -5230,10 +5205,10 @@ if (app && gotSingleInstanceLock) {
       try { focusManager?.shutdown(); } catch { /* ignore */ }
       try { behavior?.flush(); } catch { /* ignore */ }
       try { await backgroundPool?.shutdown(); } catch { /* ignore */ }
-      if (memoryDb && activeSessionId) {
+      if (memoryDb && typeof memoryDb.reflect === "function") {
         await Promise.race([
-          memoryDb.summarizeSession({ sessionId: activeSessionId, apiKey: readStoredApiKey() }).catch((e) => logBackendError("before-quit:summarize", e)),
-          new Promise((r) => setTimeout(r, 3000)),
+          memoryDb.reflect({ apiKey: readStoredApiKey() }).catch((e) => logBackendError("before-quit:reflect", e)),
+          new Promise((r) => setTimeout(r, 3500)),
         ]);
       }
       try { memoryDb?.close(); } catch { /* ignore */ }
