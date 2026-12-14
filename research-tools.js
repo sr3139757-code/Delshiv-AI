@@ -51,26 +51,53 @@ export async function tavilyWebSearch({ query, maxResults = 5, apiKey = "" } = {
   };
 }
 
-export async function fetchPageWithCheerio({ url, maxChars = 6000, lookup } = {}) {
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+export async function fetchPublicWithManualRedirects(
+  initialUrl,
+  { headers = {}, lookup, fetchImpl = fetch, maxRedirects = 5, timeoutMs = 15000 } = {}
+) {
+  let currentUrl = String(initialUrl || "").trim();
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const parsed = await assertPublicHttpUrl(currentUrl, { lookup });
+    const res = await fetchImpl(parsed.toString(), {
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (REDIRECT_STATUSES.has(res.status)) {
+      const loc = res.headers?.get?.("location");
+      try { await res.body?.cancel?.(); } catch { /* ignore */ }
+      if (!loc) {
+        throw new Error(`Redirect HTTP ${res.status} missing Location header.`);
+      }
+      if (hop >= maxRedirects) {
+        throw new Error(`Too many redirects (max ${maxRedirects}).`);
+      }
+      currentUrl = new URL(loc, parsed.toString()).toString();
+      continue;
+    }
+    return { res, finalUrl: res.url || parsed.toString(), parsed, redirects: hop };
+  }
+  throw new Error(`Too many redirects (max ${maxRedirects}).`);
+}
+
+export async function fetchPageWithCheerio({ url, maxChars = 6000, lookup, fetchImpl = fetch } = {}) {
   const rawUrl = String(url || "").trim();
   if (!rawUrl) throw new Error("URL is required.");
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawUrl) && !/^https?:\/\//i.test(rawUrl)) {
     throw new Error("Only http and https URLs are supported.");
   }
   const normalized = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
-  const parsed = await assertPublicHttpUrl(normalized, { lookup });
-
-  const res = await fetch(parsed.toString(), {
-    headers: {
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
-      "Accept": "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.8",
-    },
-    redirect: "follow",
-    signal: AbortSignal.timeout(15000),
+  const headers = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.8",
+  };
+  const { res, finalUrl, parsed } = await fetchPublicWithManualRedirects(normalized, {
+    headers,
+    lookup,
+    fetchImpl,
   });
-  if (res.url) {
-    await assertPublicHttpUrl(res.url, { lookup });
-  }
   if (!res.ok) throw new Error(`HTTP ${res.status} while fetching ${parsed.hostname}`);
 
   const body = await readResponseTextWithLimit(res, MAX_PAGE_BYTES);
@@ -100,7 +127,7 @@ export async function fetchPageWithCheerio({ url, maxChars = 6000, lookup } = {}
 
   return {
     ok: true,
-    url: res.url || parsed.toString(),
+    url: finalUrl,
     title,
     length: clean.length,
     truncated,

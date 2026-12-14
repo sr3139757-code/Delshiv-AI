@@ -9,6 +9,7 @@ import { deriveAppVerificationTokens, verifyAppRunning } from "../app-launcher.j
 import { screenAgentTool, computeScreenDiff } from "../screen-agent.js";
 import { createScheduler, isNonRetryablePayload } from "../scheduler.js";
 import { buildSmartStrategies, hasCommandSideEffect, runWithStrategies } from "../smart-executor.js";
+import { fetchPageWithCheerio, fetchPublicWithManualRedirects } from "../research-tools.js";
 
 test("Task 1: safety-guard requires confirmation for shutdown, Restart-Computer, Stop-Process, taskkill, reg delete, iex, and delete commands", () => {
   const mustConfirm = [
@@ -288,4 +289,70 @@ test("Task 6: smart-executor never auto-retries side-effect commands in another 
     },
   });
   assert.equal(roStrategies.length, 3);
+});
+
+test("Task 7: research-tools follows redirects manually and enforces assertPublicHttpUrl on every hop", async () => {
+  const publicLookup = async () => [{ address: "93.184.216.34", family: 4 }];
+
+  // 1. Redirect to private IP must be blocked BEFORE fetch is called on second hop
+  let callsPrivate = 0;
+  await assert.rejects(
+    () => fetchPageWithCheerio({
+      url: "https://public.example.com/start",
+      lookup: publicLookup,
+      fetchImpl: async (_url, opts) => {
+        callsPrivate += 1;
+        assert.equal(opts.redirect, "manual");
+        return {
+          status: 302,
+          ok: false,
+          headers: new Headers({ location: "http://127.0.0.1:8080/admin" }),
+          body: null,
+        };
+      },
+    }),
+    /SSRF protection|private\/loopback/i
+  );
+  assert.equal(callsPrivate, 1);
+
+  // 2. Redirect to public URL follows manually across hops and extracts text
+  let callsPublic = 0;
+  const page = await fetchPageWithCheerio({
+    url: "https://public.example.com/start",
+    lookup: publicLookup,
+    fetchImpl: async (reqUrl, opts) => {
+      callsPublic += 1;
+      assert.equal(opts.redirect, "manual");
+      if (callsPublic === 1) {
+        return {
+          status: 301,
+          ok: false,
+          headers: new Headers({ location: "https://public2.example.com/final" }),
+          body: null,
+        };
+      }
+      assert.equal(reqUrl, "https://public2.example.com/final");
+      return new Response("<html><head><title>Final Page</title></head><body><main>Hello Public Hop</main></body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      });
+    },
+  });
+  assert.equal(callsPublic, 2);
+  assert.equal(page.ok, true);
+  assert.equal(page.url, "https://public2.example.com/final");
+  assert.match(page.text, /Hello Public Hop/);
+
+  // 3. Exceeding maxRedirects throws
+  await assert.rejects(
+    () => fetchPublicWithManualRedirects("https://public.example.com/loop", {
+      lookup: publicLookup,
+      maxRedirects: 2,
+      fetchImpl: async () => ({
+        status: 302,
+        headers: new Headers({ location: "https://public.example.com/loop" }),
+      }),
+    }),
+    /Too many redirects/i
+  );
 });
