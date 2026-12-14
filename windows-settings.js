@@ -77,8 +77,8 @@ export async function setDarkMode(enable) {
   const val = enable ? 0 : 1; // 0 = Dark, 1 = Light
   const ps = `
 $p = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize'
-Set-ItemProperty -Path $p -Name AppsUseLightTheme -Value ${val} -Type DWord
-Set-ItemProperty -Path $p -Name SystemUsesLightTheme -Value ${val} -Type DWord
+Set-ItemProperty -Path $p -Name AppsUseLightTheme -Value ${val} -Type DWord -ErrorAction Stop
+Set-ItemProperty -Path $p -Name SystemUsesLightTheme -Value ${val} -Type DWord -ErrorAction Stop
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;

@@ -2,6 +2,8 @@
 // Includes smooth human-like mouse movement, corner failsafe, physical-mouse abort,
 // non-ASCII clipboard paste/restore, and password/OTP/PIN/card field guards.
 import { spawn } from "child_process";
+import fs from "fs";
+import path from "path";
 import { runPowerShell } from "./shared-utils.js";
 import { describeScreen, findOnScreen, findTextOnScreen, findUiElements, getLiveScreenState, scanScreenNow } from "./windows-ocr.js";
 import { getAutomationConfig } from "./src/config/appConfig.js";
@@ -131,8 +133,8 @@ if ($q) {
 }
 $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 switch ('${op}') {
-  'focus'      { [DelshivWin32]::ShowWindow($h, 9) | Out-Null; [DelshivWin32]::SetForegroundWindow($h) | Out-Null }
-  'activate'   { [DelshivWin32]::ShowWindow($h, 9) | Out-Null; [DelshivWin32]::SetForegroundWindow($h) | Out-Null }
+  'focus'      { [DelshivWin32]::ShowWindow($h, 9) | Out-Null; if (-not [DelshivWin32]::SetForegroundWindow($h)) { throw 'Window front par nahi aa saki.' } }
+  'activate'   { [DelshivWin32]::ShowWindow($h, 9) | Out-Null; if (-not [DelshivWin32]::SetForegroundWindow($h)) { throw 'Window front par nahi aa saki.' } }
   'minimize'   { [DelshivWin32]::ShowWindow($h, 6) | Out-Null }
   'maximize'   { [DelshivWin32]::ShowWindow($h, 3) | Out-Null }
   'restore'    { [DelshivWin32]::ShowWindow($h, 9) | Out-Null }

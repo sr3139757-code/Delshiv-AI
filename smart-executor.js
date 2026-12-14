@@ -159,7 +159,7 @@ export function buildSmartStrategies({ kind = "auto", target = "", command = "",
       { name: "Open resolved file path", run: () => handlers.openFileDefault(candidate) },
       { name: "Fuzzy find & open in Desktop/Downloads/Documents", run: () => handlers.fuzzyOpenFile(candidate) },
       { name: "Launch in Notepad / default app", run: () => handlers.openAppWithFile("notepad.exe", candidate) },
-      { name: "Read file contents as fallback", run: () => handlers.readFile(candidate) },
+      
     ];
   }
 
@@ -174,9 +174,9 @@ export function buildSmartStrategies({ kind = "auto", target = "", command = "",
     }
     return [
       { name: "Direct app launcher", run: () => handlers.openApp(appName) },
-      { name: "Windows Start Menu (Get-StartApps)", run: () => handlers.runPs(`$a = Get-StartApps | Where-Object { $_.Name -like '*${safe}*' } | Select-Object -First 1; if (-not $a) { throw 'Not in StartApps' }; Start-Process "shell:AppsFolder\\$($a.AppID)"; Write-Output $a.Name`) },
-      { name: "Start Menu .lnk shortcut search", run: () => handlers.runPs(`$lnk = Get-ChildItem "$env:ProgramData\\Microsoft\\Windows\\Start Menu\\Programs","$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs" -Recurse -Filter "*${safe}*.lnk" -ErrorAction SilentlyContinue | Select-Object -First 1; if (-not $lnk) { throw 'No shortcut found' }; Start-Process $lnk.FullName; Write-Output $lnk.Name`) },
-      { name: "Executable PATH / LocalAppData search", run: () => handlers.runPs(`$exe = (Get-Command '${safe}' -ErrorAction SilentlyContinue | Select-Object -First 1).Source; if (-not $exe) { $exe = (Get-ChildItem "$env:LOCALAPPDATA\\Programs","$env:ProgramFiles" -Depth 2 -Filter "*${safe}*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }; if (-not $exe) { throw 'Executable not found' }; Start-Process $exe; Write-Output $exe`) },
+      { name: "Windows Start Menu (Get-StartApps)", run: () => handlers.runPs(`$a = Get-StartApps | Where-Object { $_.Name -like '*${safe}*' } | Select-Object -First 1; if (-not $a) { throw 'Not in StartApps' }; Start-Process "shell:AppsFolder\\$($a.AppID)" -ErrorAction Stop; Write-Output $a.Name`) },
+      { name: "Start Menu .lnk shortcut search", run: () => handlers.runPs(`$lnk = Get-ChildItem "$env:ProgramData\\Microsoft\\Windows\\Start Menu\\Programs","$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs" -Recurse -Filter "*${safe}*.lnk" -ErrorAction SilentlyContinue | Select-Object -First 1; if (-not $lnk) { throw 'No shortcut found' }; Start-Process $lnk.FullName -ErrorAction Stop; Write-Output $lnk.Name`) },
+      { name: "Executable PATH / LocalAppData search", run: () => handlers.runPs(`$exe = (Get-Command '${safe}' -ErrorAction SilentlyContinue | Select-Object -First 1).Source; if (-not $exe) { $exe = (Get-ChildItem "$env:LOCALAPPDATA\\Programs","$env:ProgramFiles" -Depth 2 -Filter "*${safe}*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }; if (-not $exe) { throw 'Executable not found' }; Start-Process $exe -ErrorAction Stop; Write-Output $exe`) },
     ];
   }
 

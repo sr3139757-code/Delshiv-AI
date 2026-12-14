@@ -82,7 +82,8 @@ export function createPluginLoader({ dirs = [], log = () => {} }) {
       ]);
       if (Array.isArray(res)) return { ok: true, result: res };
       if (typeof res === "object" && res !== null) return { ok: true, ...res };
-      return { ok: true, message: String(res ?? "Done.") };
+      if (res === undefined || res === null || res === false) return { ok: false, error: `Plugin "${key}" ne koi result nahi diya, isliye kaam pakka nahi hai.` };
+      return { ok: true, message: String(res) };
     } finally {
       if (timer) clearTimeout(timer);
     }

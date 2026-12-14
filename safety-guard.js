@@ -214,7 +214,7 @@ export function classifyRisk(tool, payload = {}) {
       return { level: "block", reason: "Blocked destructive or protected system command", detail: clip(cmd, 600) };
     }
     // Delete commands inside shell script require confirmation
-    if (/\b(?:rmdir|del|erase|Remove-Item\s+-Recurse|ri\s+-Recurse|rd\s+\/s)\b/i.test(cmd)) {
+    if (/\b(?:rm|rmdir|rd|del|erase|ri|Remove-Item)\b/i.test(cmd)) {
       return { level: "confirm", reason: "Delete command execution", detail: clip(cmd, 600) };
     }
     // Download commands inside shell script (curl -O, wget, Invoke-WebRequest -OutFile, Start-BitsTransfer) require confirmation

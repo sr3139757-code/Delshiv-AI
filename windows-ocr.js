@@ -503,6 +503,8 @@ if ($needle) {
   if ($procs) {
     $rootEl = [System.Windows.Automation.AutomationElement]::FromHandle($procs.MainWindowHandle)
     $winTitle = $procs.MainWindowTitle
+  } else {
+    throw "Window matching '$needle' not found."
   }
 }
 if (-not $rootEl) {

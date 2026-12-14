@@ -2710,11 +2710,11 @@ export async function systemControlTool(opts = {}) {
     }
     if (commandType === "bluetooth_on" || commandType === "bluetooth_off") {
       const r = await setRadioState("Bluetooth", commandType === "bluetooth_on", (u) => shell.openExternal(u));
-      return { ok: true, action: actionName, message: r.message };
+      return { ok: true, action: actionName, ...r };
     }
     if (commandType === "wifi_on" || commandType === "wifi_off") {
       const r = await setRadioState("WiFi", commandType === "wifi_on", (u) => shell.openExternal(u));
-      return { ok: true, action: actionName, message: r.message };
+      return { ok: true, action: actionName, ...r };
     }
     if (commandType === "brightness_up") {
       const r = await setBrightness(15, true);
@@ -3472,7 +3472,8 @@ async function executeToolRaw(payload = {}) {
         return { ...web, via: "web", message: `${key} is not installed; opened the web version. ${web.message || ""}`.trim() };
       }
       const search = await openUrlTool({ url: `https://www.google.com/search?q=${encodeURIComponent(`${key} app download`)}` });
-      return { ...search, via: "web", message: `No installed app named "${key}" was found; opened a web search instead.` };
+      const notFound = `"${key}" naam ka app nahi mila, isliye app nahi khula. Sirf web search kholi gayi hai.`;
+      return { ...search, ok: false, via: "web", error: notFound, message: notFound };
     }
 
     throw new Error(
@@ -4905,7 +4906,7 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
               method: "POST",
               headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
               body: JSON.stringify({
-                systemInstruction: { parts: [{ text: "You are Delshiv AI Quick Bar. Reply concisely in 1-4 lines in Hindi/Hinglish or English matching the user." }] },
+                systemInstruction: { parts: [{ text: "You are Delshiv AI Quick Bar. Reply concisely in 1-4 lines in Hindi/Hinglish or English matching the user. No tool has run for this message, so you have NOT performed any action. Never say or imply that something was done; say it was not done and ask the user to give a clearer command." }] },
                 contents: [{ role: "user", parts: [{ text: q }] }],
                 generationConfig: { temperature: 0.4 },
               }),
@@ -4924,7 +4925,7 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
         }
       }
 
-      const local = await askOllama({ prompt: q, systemPrompt: "You are Delshiv AI Quick Bar. Reply concisely in 1-4 lines." });
+      const local = await askOllama({ prompt: q, systemPrompt: "You are Delshiv AI Quick Bar. Reply concisely in 1-4 lines. No tool has run for this message, so you have NOT performed any action. Never say or imply that something was done; say it was not done and ask the user to give a clearer command." });
       return { ok: true, reply: `[Ollama: ${local.model}] ${local.reply}` };
     } catch (err) {
       logBackendError("quickbar-run", err);
