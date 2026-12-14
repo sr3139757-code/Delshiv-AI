@@ -35,7 +35,6 @@
       "*.cjs",
       "native/DelshivImage.exe",
       "native/DelshivImage.cs",
-      "allowed_users.json",
       "src/**/*",
       "public/**/*",
       "assets/**/*",

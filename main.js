@@ -59,6 +59,7 @@ import { APP_PATHS, CURRENT_SCHEMA_VERSION, REMOTE_CONFIG_URL, getUserDataDir as
 import { createRemoteConfigManager } from "./src/config/remoteConfig.js";
 import { createSecretsStore } from "./src/config/secretsStore.js";
 import { runAppMigrations } from "./src/config/migrations.js";
+import { readAllowedUsersFromFile, isEmailWhitelistedWithFile } from "./src/config/whitelist.js";
 import electronUpdaterPkg from "electron-updater";
 import { createAppUpdater } from "./src/updater/appUpdater.js";
 import {
@@ -3535,29 +3536,18 @@ function getAuthSessionFilePath() {
 
 export function readAllowedUsers() {
   const whitelistPath = path.join(__dirname, "allowed_users.json");
-  try {
-    if (!fs.existsSync(whitelistPath)) {
-      return DEFAULT_WHITELIST_EMAILS.map((e) => e.toLowerCase());
-    }
-    const raw = fs.readFileSync(whitelistPath, "utf-8");
-    const parsed = JSON.parse(raw);
-    const list = Array.isArray(parsed)
-      ? parsed
-      : Array.isArray(parsed?.allowed_emails)
-        ? parsed.allowed_emails
-        : DEFAULT_WHITELIST_EMAILS;
-    return list.map((e) => String(e || "").trim().toLowerCase()).filter(Boolean);
-  } catch (err) {
-    logBackendError("readAllowedUsers (allowed_users.json)", err, { source: "main.js:auth" });
-    return DEFAULT_WHITELIST_EMAILS.map((e) => e.toLowerCase());
-  }
+  return readAllowedUsersFromFile(whitelistPath, {
+    defaults: DEFAULT_WHITELIST_EMAILS,
+    onError: (err) => logBackendError("readAllowedUsers (allowed_users.json)", err, { source: "main.js:auth" }),
+  });
 }
 
 export function isEmailWhitelisted(email) {
-  const clean = String(email || "").trim().toLowerCase();
-  if (!clean) return false;
-  const allowed = readAllowedUsers();
-  return allowed.includes(clean);
+  const whitelistPath = path.join(__dirname, "allowed_users.json");
+  return isEmailWhitelistedWithFile(email, whitelistPath, {
+    defaults: DEFAULT_WHITELIST_EMAILS,
+    onError: (err) => logBackendError("readAllowedUsers (allowed_users.json)", err, { source: "main.js:auth" }),
+  });
 }
 
 function sanitizeUserForRenderer(user) {
@@ -4368,6 +4358,8 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
   ipcMain.handle("delshiv:wellbeing-status", guarded("delshiv:wellbeing-status", () => (wellbeing ? wellbeing.status() : null)));
   ipcMain.handle("delshiv:backup-now", guarded("delshiv:backup-now", () => (backupService ? backupService.runNow() : { ok: false, error: "backup not ready" })));
   ipcMain.handle("delshiv:backup-list", guarded("delshiv:backup-list", () => (backupService ? backupService.list() : [])));
+  ipcMain.handle("delshiv:backup-details", guarded("delshiv:backup-details", () => (backupService ? { ok: true, backups: backupService.listDetails() } : { ok: false, backups: [], error: "backup not ready" })));
+  ipcMain.handle("delshiv:backup-restore", guarded("delshiv:backup-restore", (a) => (backupService ? backupService.restore(String(a?.name || "")) : { ok: false, error: "backup not ready" })));
   ipcMain.handle("delshiv:behavior-summary",guarded("delshiv:behavior-summary", () => behavior.getSummary()));
   ipcMain.handle("delshiv:behavior-reset", guarded("delshiv:behavior-reset", () => { behavior.reset(); return behavior.getSummary(); }));
   ipcMain.handle("delshiv:queue-add", guarded("delshiv:queue-add", (a) => ({ item: offlineQueue.add(a.type || "chat", a), size: offlineQueue.size() })));

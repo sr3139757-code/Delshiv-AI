@@ -43,10 +43,10 @@ test("SQLite chat history: listChatSessions, getSessionMessages & deleteChatSess
 });
 
 test("parseHostCommandIntent routes Hindi/English chat history commands to manageChatHistory", () => {
-  const html = fs.readFileSync(path.resolve("public/index.html"), "utf-8");
-  const mapMatch = html.match(/const HINDI_APP_MAP\s*=\s*\{[\s\S]*?\};/);
-  const fnMatch = html.match(/function parseHostCommandIntent\(userText\)\s*\{[\s\S]*?\n    \}/);
-  assert.ok(mapMatch && fnMatch, "Expected HINDI_APP_MAP and parseHostCommandIntent in public/index.html");
+  const appCode = fs.readFileSync(path.resolve("public/app.js"), "utf-8");
+  const mapMatch = appCode.match(/const HINDI_APP_MAP\s*=\s*\{[\s\S]*?\};/);
+  const fnMatch = appCode.match(/function parseHostCommandIntent\(userText\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(mapMatch && fnMatch, "Expected HINDI_APP_MAP and parseHostCommandIntent in public/app.js");
 
   const ctx = {};
   vm.createContext(ctx);

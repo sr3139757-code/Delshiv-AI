@@ -90,6 +90,56 @@ export function createBackupService({ rootDir, backupsDir, log = () => {} }) {
     }
   }
 
+  function listDetails() {
+    const names = listBackups().slice().reverse();
+    return names.map((name) => {
+      const dir = path.join(backupsDir, name);
+      const manifestPath = path.join(dir, "manifest.json");
+      let createdAt = 0;
+      let copiedCount = 0;
+      try {
+        const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+        createdAt = Number(m?.createdAt) || 0;
+        copiedCount = Array.isArray(m?.copied) ? m.copied.length : 0;
+      } catch {
+        try {
+          createdAt = fs.statSync(dir).mtimeMs;
+          copiedCount = BACKUP_FILES.filter((f) => fs.existsSync(path.join(dir, f))).length;
+        } catch { /* ignore */ }
+      }
+      return { name, createdAt, copiedCount };
+    });
+  }
+
+  function restore(name) {
+    const clean = String(name || "").trim();
+    if (!/^\d{8}-\d{6}$/.test(clean)) {
+      return { ok: false, error: "Invalid backup name." };
+    }
+    const srcDir = path.join(backupsDir, clean);
+    try {
+      if (!fs.existsSync(srcDir) || !fs.statSync(srcDir).isDirectory()) {
+        return { ok: false, error: "Backup not found." };
+      }
+    } catch {
+      return { ok: false, error: "Backup not found." };
+    }
+    fs.mkdirSync(rootDir, { recursive: true });
+    const restored = [];
+    for (const file of BACKUP_FILES) {
+      const srcFile = path.join(srcDir, file);
+      if (!fs.existsSync(srcFile)) continue;
+      try {
+        fs.copyFileSync(srcFile, path.join(rootDir, file));
+        restored.push(file);
+      } catch (err) {
+        log("backup.restore " + file, err);
+        return { ok: false, error: `Failed to restore ${file}: ${err?.message || err}` };
+      }
+    }
+    return { ok: true, name: clean, restored, restoredCount: restored.length };
+  }
+
   return {
     start() {
       fs.mkdirSync(backupsDir, { recursive: true });
@@ -102,5 +152,7 @@ export function createBackupService({ rootDir, backupsDir, log = () => {} }) {
     },
     runNow: runBackup,
     list: () => listBackups(),
+    listDetails,
+    restore,
   };
 }

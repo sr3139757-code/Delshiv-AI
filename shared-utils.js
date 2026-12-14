@@ -1,5 +1,5 @@
 // Shared production utilities for Delshiv AI: PowerShell UTF-8 runner, atomic JSON I/O, URL/SSRF guards, HTML decoding.
-import { execFile } from "child_process";
+import { execFile, spawn } from "child_process";
 import dns from "dns";
 import fs from "fs";
 import net from "net";
@@ -170,12 +170,23 @@ export function runPowerShellDetailed(script, { timeout = 12000, maxBuffer = 4 *
     const onAbort = () => {
       if (settled) return;
       settled = true;
+      try { child?.kill("SIGKILL"); } catch { /* ignore */ }
       try {
         if (child?.pid && process.platform === "win32") {
-          execFile("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
-        } else {
-          child?.kill("SIGKILL");
+          const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+            windowsHide: true,
+            stdio: "ignore",
+            detached: true,
+          });
+          killer?.on?.("error", () => {});
+          killer?.unref?.();
         }
+      } catch { /* ignore */ }
+      try {
+        child?.stdin?.destroy();
+        child?.stdout?.destroy();
+        child?.stderr?.destroy();
+        child?.unref?.();
       } catch { /* ignore */ }
       resolve({
         ok: false,

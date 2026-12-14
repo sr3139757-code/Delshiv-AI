@@ -4,11 +4,11 @@ import fs from 'fs';
 
 describe('Urdu to Hindi Devanagari Transliteration Test', () => {
   it('correctly transliterates both screenshot Urdu phrases to clean Hindi with zero Perso-Arabic unicode', () => {
-    let html = fs.readFileSync('public/index.html', 'utf8').replace(/\r\n/g, '\n');
+    let html = fs.readFileSync('public/app.js', 'utf8').replace(/\r\n/g, '\n');
     const startIdx = html.indexOf('const ARABIC_URDU_SCRIPT_RE =');
-    const endMarker = 'return str || "हाँ";\n    }';
+    const endMarker = 'return str || "हाँ";\n}';
     const endIdx = html.indexOf(endMarker, startIdx);
-    assert(startIdx !== -1 && endIdx !== -1, 'Transliteration code block should exist in index.html');
+    assert(startIdx !== -1 && endIdx !== -1, 'Transliteration code block should exist in public/app.js');
 
     const code = html.substring(startIdx, endIdx + endMarker.length);
     const fn = new Function(`${code}\nreturn { ARABIC_URDU_SCRIPT_RE, transliterateUrduToHindiSync };`);

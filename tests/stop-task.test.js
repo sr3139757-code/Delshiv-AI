@@ -36,13 +36,13 @@ test("runPowerShellDetailed kills a running PowerShell command immediately on Ab
 });
 
 test("TaskStopLayer.isStopPhrase and parseHostCommandIntent detect multilingual stop phrases", () => {
-  const html = fs.readFileSync(path.resolve("public/index.html"), "utf-8");
-  const mapMatch = html.match(/const HINDI_APP_MAP\s*=\s*\{[\s\S]*?\};/);
-  const fnMatch = html.match(/function parseHostCommandIntent\(userText\)\s*\{[\s\S]*?\n    \}/);
-  const stopLayerMatch = html.match(/const TaskStopLayer\s*=\s*\{[\s\S]*?\n    \};/);
+  const appCode = fs.readFileSync(path.resolve("public/app.js"), "utf-8");
+  const mapMatch = appCode.match(/const HINDI_APP_MAP\s*=\s*\{[\s\S]*?\};/);
+  const fnMatch = appCode.match(/function parseHostCommandIntent\(userText\)\s*\{[\s\S]*?\n\}/);
+  const stopLayerMatch = appCode.match(/const TaskStopLayer\s*=\s*\{[\s\S]*?\n\};/);
 
-  assert.ok(mapMatch && fnMatch, "Expected HINDI_APP_MAP and parseHostCommandIntent in public/index.html");
-  assert.ok(stopLayerMatch, "Expected TaskStopLayer in public/index.html");
+  assert.ok(mapMatch && fnMatch, "Expected HINDI_APP_MAP and parseHostCommandIntent in public/app.js");
+  assert.ok(stopLayerMatch, "Expected TaskStopLayer in public/app.js");
 
   const ctx = { window: {} };
   vm.createContext(ctx);

@@ -47,3 +47,15 @@ Jab bhi naya update release karna ho (e.g. `1.0.0` → `1.0.1`):
      $env:GH_TOKEN="github_pat_..."
      ```
   4. CI me custom token chahiye ho to hamesha **GitHub Repo → Settings → Secrets and variables → Actions** me `GH_TOKEN` secret ke roop me save karein.
+
+
+## 4. Windows Code Signing (SmartScreen Warning Hatane Ke Liye)
+Unsigned `.exe` par Windows SmartScreen `"Unknown publisher"` warning dikhata hai. Signed installer build karne ke liye:
+1. Apna `.pfx` code-signing certificate Base64 me encode karein:
+   ```powershell
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("cert.pfx"))
+   ```
+2. **GitHub Repo -> Settings -> Secrets and variables -> Actions** me do secrets add karein:
+   - `CSC_LINK`: Base64 encoded `.pfx` string
+   - `CSC_KEY_PASSWORD`: `.pfx` certificate password
+3. `.github/workflows/release.yml` automatically tag release ke time `CSC_LINK` aur `CSC_KEY_PASSWORD` pick karke `.exe` ko sign kar dega (agar secrets set nahi hain, toh build bina error ke unsigned continue hota hai).
