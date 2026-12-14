@@ -485,36 +485,45 @@
         <span data-v="Kore">Female (Kore)</span>
       </div>
 
-      <div class="mtitle">SECURITY &amp; PIN LOCK</div>
-      <div class="toggle" style="flex-direction:column;align-items:stretch;gap:8px;margin-bottom:12px">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+      <div class="mtitle mtitle-row">
+        <span>SECURITY &amp; PIN LOCK</span>
+        <span class="settings-sec-badge" id="settingsPinBadge">CHECKING...</span>
+      </div>
+      <div class="toggle settings-pin-card">
+        <div class="settings-pin-head">
           <div>
             <div>App &amp; Tool PIN Protection</div>
             <small id="settingsPinStatus">Checking PIN status...</small>
           </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <div class="settings-pin-actions">
             <button type="button" class="btn-ghost" id="settingsLockPinBtn">🔒 LOCK NOW</button>
             <button type="button" class="btn-danger" id="settingsDisablePinBtn">DISABLE PIN</button>
           </div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <input id="settingsCurrentPin" type="password" inputmode="numeric" maxlength="8" placeholder="Current PIN (if set)" autocomplete="off" style="flex:1;min-width:130px">
-          <input id="settingsNewPin" type="password" inputmode="numeric" maxlength="8" placeholder="New PIN (4-8 digits)" autocomplete="off" style="flex:1;min-width:140px">
-          <button type="button" class="btn-main" id="settingsSetPinBtn" style="padding:0 14px;white-space:nowrap">SET / CHANGE PIN</button>
+        <div class="settings-pin-form">
+          <div class="field settings-pin-field">
+            <label for="settingsCurrentPin">CURRENT PIN</label>
+            <input id="settingsCurrentPin" type="password" inputmode="numeric" maxlength="8" placeholder="If currently locked" autocomplete="off">
+          </div>
+          <div class="field settings-pin-field">
+            <label for="settingsNewPin">NEW PIN (4-8 DIGITS)</label>
+            <input id="settingsNewPin" type="password" inputmode="numeric" maxlength="8" placeholder="4-8 digits" autocomplete="off">
+          </div>
+          <button type="button" class="btn-main" id="settingsSetPinBtn">SET / CHANGE PIN</button>
         </div>
-        <small id="settingsPinMsg" style="color:var(--muted)"></small>
+        <small id="settingsPinMsg" class="settings-pin-msg"></small>
       </div>
 
       <div class="mtitle">DATA BACKUPS &amp; RESTORE</div>
-      <div class="toggle" style="flex-direction:column;align-items:stretch;gap:8px;margin-bottom:12px">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+      <div class="toggle settings-backup-card">
+        <div class="settings-backup-head">
           <div>
             <div>Local Data Snapshots</div>
             <small id="settingsBackupMsg">Automatic daily snapshots (excludes secrets &amp; PIN).</small>
           </div>
           <button type="button" class="btn-ghost" id="createBackupNowBtn">BACKUP NOW</button>
         </div>
-        <div id="settingsBackupList" style="display:flex;flex-direction:column;gap:6px;max-height:150px;overflow:auto"></div>
+        <div id="settingsBackupList" class="settings-backup-list"></div>
       </div>
 
       <div class="mtitle">UPDATES &amp; PREFERENCES</div>

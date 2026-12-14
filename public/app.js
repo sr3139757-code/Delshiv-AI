@@ -6014,6 +6014,7 @@ function applyThemeConfig(cfg) {
 
 async function refreshPinSettingsUi() {
   const statusEl = $("#settingsPinStatus");
+  const badgeEl = $("#settingsPinBadge");
   const msgEl = $("#settingsPinMsg");
   const curInp = $("#settingsCurrentPin");
   const lockBtn = $("#settingsLockPinBtn");
@@ -6021,16 +6022,30 @@ async function refreshPinSettingsUi() {
   if (!statusEl) return;
   if (!window.delshivHost?.pinLock) {
     statusEl.textContent = "PIN guard unavailable outside Electron.";
+    if (badgeEl) { badgeEl.textContent = "OFFLINE"; badgeEl.className = "settings-sec-badge"; }
     return;
   }
   try {
     const res = await window.delshivHost.pinLock({ operation: "status" });
     if (!res || res.ok === false) {
       statusEl.textContent = res?.error || "Unable to read PIN status.";
+      if (badgeEl) { badgeEl.textContent = "ERROR"; badgeEl.className = "settings-sec-badge warn"; }
       return;
     }
     statusEl.textContent = res.message || (res.enabled ? "PIN lock enabled." : "PIN lock is not set.");
-    if (curInp) curInp.placeholder = res.enabled ? "Current PIN (if locked)" : "Current PIN (not needed)";
+    if (badgeEl) {
+      if (!res.enabled) {
+        badgeEl.textContent = "OFF";
+        badgeEl.className = "settings-sec-badge";
+      } else if (res.unlocked) {
+        badgeEl.textContent = "UNLOCKED";
+        badgeEl.className = "settings-sec-badge ok";
+      } else {
+        badgeEl.textContent = "LOCKED";
+        badgeEl.className = "settings-sec-badge warn";
+      }
+    }
+    if (curInp) curInp.placeholder = res.enabled ? "If currently locked" : "Optional";
     if (lockBtn) lockBtn.disabled = !res.enabled || !res.unlocked;
     if (disBtn) disBtn.disabled = !res.enabled;
     if (msgEl && res.lockoutRemainingSec > 0) {
@@ -6047,24 +6062,24 @@ async function refreshBackupSettingsUi() {
   const msgEl = $("#settingsBackupMsg");
   if (!listEl) return;
   if (!window.delshivHost?.backupDetails) {
-    listEl.innerHTML = `<small style="color:var(--muted)">Backups unavailable outside Electron.</small>`;
+    listEl.innerHTML = `<small class="settings-backup-meta">Backups unavailable outside Electron.</small>`;
     return;
   }
   try {
     const res = await window.delshivHost.backupDetails();
     const backups = Array.isArray(res?.backups) ? res.backups : [];
     if (!backups.length) {
-      listEl.innerHTML = `<small style="color:var(--muted)">No snapshots found yet. Click BACKUP NOW to create one.</small>`;
+      listEl.innerHTML = `<small class="settings-backup-meta">No snapshots found yet. Click BACKUP NOW to create one.</small>`;
       return;
     }
     listEl.innerHTML = backups.slice(0, 7).map((b) => {
       const when = b.createdAt ? new Date(b.createdAt).toLocaleString() : b.name;
-      return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:rgba(6,13,22,0.7)">
+      return `<div class="settings-backup-item">
         <div>
-          <div style="font-size:12px;font-weight:700;color:var(--text)">${escapeHtml(b.name)}</div>
-          <small style="color:var(--muted)">${escapeHtml(when)} • ${escapeHtml(String(b.copiedCount ?? 0))} file(s)</small>
+          <div class="settings-backup-name">${escapeHtml(b.name)}</div>
+          <small class="settings-backup-meta">${escapeHtml(when)} • ${escapeHtml(String(b.copiedCount ?? 0))} file(s)</small>
         </div>
-        <button type="button" class="btn-ghost" data-restore-backup="${escapeHtml(b.name)}" style="padding:4px 10px;font-size:11px">RESTORE</button>
+        <button type="button" class="btn-ghost settings-backup-restore-btn" data-restore-backup="${escapeHtml(b.name)}">RESTORE</button>
       </div>`;
     }).join("");
     listEl.querySelectorAll("[data-restore-backup]").forEach((btn) => {
