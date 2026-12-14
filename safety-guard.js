@@ -221,6 +221,22 @@ export function classifyRisk(tool, payload = {}) {
     if (/\b(?:Invoke-WebRequest\b[^\n]+-OutFile|iwr\b[^\n]+-OutFile|Start-BitsTransfer|curl(?:\.exe)?\s+[^\n]*(?:-o|-O|--output)|wget(?:\.exe)?)\b/i.test(cmd)) {
       return { level: "confirm", reason: "Download file via command", detail: clip(cmd, 600) };
     }
+    // Power/reboot commands require confirmation (note: commandGuard.js also hard-blocks Stop-Computer/Restart-Computer)
+    if (/\b(?:shutdown(?:\.exe)?|Restart-Computer|Stop-Computer)\b/i.test(cmd)) {
+      return { level: "confirm", reason: "System shutdown/restart command", detail: clip(cmd, 600) };
+    }
+    // Process termination commands require confirmation
+    if (/\b(?:Stop-Process|spps|taskkill(?:\.exe)?)\b/i.test(cmd)) {
+      return { level: "confirm", reason: "Terminate running process", detail: clip(cmd, 600) };
+    }
+    // Registry modification/deletion commands require confirmation
+    if (/\b(?:reg(?:\.exe)?\s+(?:delete|add|import)|Remove-ItemProperty|Set-ItemProperty)\b/i.test(cmd)) {
+      return { level: "confirm", reason: "Windows Registry modification", detail: clip(cmd, 600) };
+    }
+    // Dynamic script evaluation or execution policy change requires confirmation
+    if (/\b(?:Invoke-Expression|iex|Invoke-Command|icm|Set-ExecutionPolicy)\b/i.test(cmd)) {
+      return { level: "confirm", reason: "Dynamic script evaluation or execution policy change", detail: clip(cmd, 600) };
+    }
     // All other commands execute autonomously
     return { level: "safe" };
   }
