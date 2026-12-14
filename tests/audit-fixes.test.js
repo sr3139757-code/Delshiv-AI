@@ -9,7 +9,7 @@ import { deriveAppVerificationTokens, verifyAppRunning } from "../app-launcher.j
 import { screenAgentTool, computeScreenDiff } from "../screen-agent.js";
 import { createScheduler, isNonRetryablePayload } from "../scheduler.js";
 import { buildSmartStrategies, hasCommandSideEffect, runWithStrategies } from "../smart-executor.js";
-import { fetchPageWithCheerio, fetchPublicWithManualRedirects } from "../research-tools.js";
+import { fetchPageWithCheerio, fetchPublicWithManualRedirects, fetchYoutubeTranscript } from "../research-tools.js";
 import { typeText, resetAutomationStop } from "../window-automation.js";
 
 test("Task 1: safety-guard requires confirmation for shutdown, Restart-Computer, Stop-Process, taskkill, reg delete, iex, and delete commands", () => {
@@ -397,4 +397,58 @@ test("Task 8: window-automation fails closed when password/OTP screen check thro
   });
   assert.equal(safeRes.ok, true);
   assert.equal(psRan, true);
+});
+
+test("Task 9: research-tools returns aiVideoSummary separately with transcript:null when captions are unavailable", async () => {
+  const noCaptionsRes = await fetchYoutubeTranscript({
+    url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    apiKey: "dummy-gemini-key",
+    fetchImpl: async (reqUrl) => {
+      if (reqUrl.includes("youtubei/v1/player")) {
+        return new Response(JSON.stringify({ videoDetails: { title: "Demo Video" } }), { status: 200 });
+      }
+      if (reqUrl.includes("youtube.com/watch")) {
+        return new Response("<html><head><title>Demo Video - YouTube</title></head><body></body></html>", { status: 200 });
+      }
+      if (reqUrl.includes("generativelanguage.googleapis.com")) {
+        return new Response(JSON.stringify({
+          candidates: [{ content: { parts: [{ text: "- AI summary point 1" }] } }],
+        }), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch URL: ${reqUrl}`);
+    },
+  });
+  assert.equal(noCaptionsRes.ok, true);
+  assert.equal(noCaptionsRes.transcript, null);
+  assert.equal(noCaptionsRes.transcriptAvailable, false);
+  assert.equal(noCaptionsRes.source, "ai_video_summary");
+  assert.equal(noCaptionsRes.aiVideoSummary, "- AI summary point 1");
+  assert.equal(noCaptionsRes.summary, "- AI summary point 1");
+
+  const withCaptionsRes = await fetchYoutubeTranscript({
+    url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    apiKey: "",
+    fetchImpl: async (reqUrl) => {
+      if (reqUrl.includes("youtubei/v1/player")) {
+        return new Response(JSON.stringify({
+          videoDetails: { title: "Captioned Video" },
+          captions: {
+            playerCaptionsTracklistRenderer: {
+              captionTracks: [{ languageCode: "en", baseUrl: "https://captions.example.com/track" }],
+            },
+          },
+        }), { status: 200 });
+      }
+      if (reqUrl.startsWith("https://captions.example.com/track")) {
+        return new Response(JSON.stringify({
+          events: [{ segs: [{ utf8: "Real spoken caption line" }] }],
+        }), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch URL: ${reqUrl}`);
+    },
+  });
+  assert.equal(withCaptionsRes.ok, true);
+  assert.equal(withCaptionsRes.transcriptAvailable, true);
+  assert.equal(withCaptionsRes.source, "captions");
+  assert.equal(withCaptionsRes.transcript, "Real spoken caption line");
 });

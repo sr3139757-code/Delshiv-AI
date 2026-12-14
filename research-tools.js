@@ -142,13 +142,13 @@ export function extractYoutubeId(input) {
   return m ? m[1] : null;
 }
 
-async function downloadCaptionText(baseUrl, onError = () => {}) {
+async function downloadCaptionText(baseUrl, onError = () => {}, fetchImpl = fetch) {
   const headers = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
   };
   try {
     const jUrl = baseUrl.includes("fmt=") ? baseUrl : `${baseUrl}&fmt=json3`;
-    const r = await fetch(jUrl, { headers, signal: AbortSignal.timeout(12000) });
+    const r = await fetchImpl(jUrl, { headers, signal: AbortSignal.timeout(12000) });
     if (r.ok) {
       const txt = await readResponseTextWithLimit(r, 1024 * 1024);
       if (txt.trim().startsWith("{")) {
@@ -167,7 +167,7 @@ async function downloadCaptionText(baseUrl, onError = () => {}) {
     onError("youtube_json3_caption", err);
   }
 
-  const capRes = await fetch(baseUrl, { headers, signal: AbortSignal.timeout(12000) });
+  const capRes = await fetchImpl(baseUrl, { headers, signal: AbortSignal.timeout(12000) });
   if (!capRes.ok) return "";
   const xml = await readResponseTextWithLimit(capRes, 1024 * 1024);
   if (!xml.trim()) return "";
@@ -180,14 +180,14 @@ async function downloadCaptionText(baseUrl, onError = () => {}) {
   return lines.join(" ").trim();
 }
 
-async function fetchTracksViaInnertube(videoId, onError = () => {}) {
+async function fetchTracksViaInnertube(videoId, onError = () => {}, fetchImpl = fetch) {
   const clients = [
     { name: "ANDROID", version: "19.09.37", ua: "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip", extra: { androidSdkVersion: 30 } },
     { name: "IOS", version: "19.29.1", ua: "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)", extra: { deviceModel: "iPhone16,2" } },
   ];
   for (const c of clients) {
     try {
-      const res = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
+      const res = await fetchImpl("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
         method: "POST",
         headers: { "Content-Type": "application/json", "User-Agent": c.ua },
         body: JSON.stringify({
@@ -207,11 +207,11 @@ async function fetchTracksViaInnertube(videoId, onError = () => {}) {
   return null;
 }
 
-async function summarizeYoutubeViaGemini(watchUrl, apiKey, onError = () => {}) {
+async function summarizeYoutubeViaGemini(watchUrl, apiKey, onError = () => {}, fetchImpl = fetch) {
   if (!apiKey) return "";
   for (const model of GEMINI_MODELS) {
     try {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         body: JSON.stringify({
@@ -219,7 +219,7 @@ async function summarizeYoutubeViaGemini(watchUrl, apiKey, onError = () => {}) {
             role: "user",
             parts: [
               { fileData: { fileUri: watchUrl } },
-              { text: "Provide a clear, accurate transcript/summary of what is spoken and shown in this YouTube video in 5-8 concise bullet points." },
+              { text: "Provide a clear, accurate summary of what is spoken and shown in this YouTube video in 5-8 concise bullet points." },
             ],
           }],
           generationConfig: { temperature: 0.2 },
@@ -237,7 +237,7 @@ async function summarizeYoutubeViaGemini(watchUrl, apiKey, onError = () => {}) {
   return "";
 }
 
-export async function fetchYoutubeTranscript({ url, apiKey = "", onError = () => {} } = {}) {
+export async function fetchYoutubeTranscript({ url, apiKey = "", onError = () => {}, fetchImpl = fetch } = {}) {
   const videoId = extractYoutubeId(url);
   if (!videoId) throw new Error("Invalid YouTube URL or video ID.");
 
@@ -246,7 +246,7 @@ export async function fetchYoutubeTranscript({ url, apiKey = "", onError = () =>
   let tracks = [];
 
   try {
-    const it = await fetchTracksViaInnertube(videoId, onError);
+    const it = await fetchTracksViaInnertube(videoId, onError, fetchImpl);
     if (it?.tracks?.length) {
       title = it.title || videoId;
       tracks = it.tracks;
@@ -256,7 +256,7 @@ export async function fetchYoutubeTranscript({ url, apiKey = "", onError = () =>
   }
 
   if (!tracks.length) {
-    const res = await fetch(watchUrl, {
+    const res = await fetchImpl(watchUrl, {
       headers: {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
         "Accept-Language": "en-US,en;q=0.9",
@@ -297,14 +297,14 @@ export async function fetchYoutubeTranscript({ url, apiKey = "", onError = () =>
   let transcript = "";
   if (track?.baseUrl) {
     try {
-      transcript = await downloadCaptionText(track.baseUrl, onError);
+      transcript = await downloadCaptionText(track.baseUrl, onError, fetchImpl);
     } catch (err) {
       onError("youtube_caption_download", err);
     }
   }
 
   if (!transcript) {
-    const geminiSummary = await summarizeYoutubeViaGemini(watchUrl, apiKey, onError);
+    const geminiSummary = await summarizeYoutubeViaGemini(watchUrl, apiKey, onError, fetchImpl);
     if (geminiSummary) {
       return {
         ok: true,
@@ -312,9 +312,12 @@ export async function fetchYoutubeTranscript({ url, apiKey = "", onError = () =>
         url: watchUrl,
         title,
         language: "auto",
+        transcriptAvailable: false,
+        source: "ai_video_summary",
         summary: geminiSummary,
-        transcript: geminiSummary,
-        message: `Summarized YouTube video "${title}" directly via AI video analysis.`,
+        aiVideoSummary: geminiSummary,
+        transcript: null,
+        message: `No direct transcript was available for "${title}"; generated an AI video summary instead.`,
       };
     }
     throw new Error(
@@ -329,7 +332,7 @@ export async function fetchYoutubeTranscript({ url, apiKey = "", onError = () =>
     const prompt = `Summarize this YouTube video transcript ("${title}") concisely in 5 clear bullet points:\n\n${transcript.slice(0, 14000)}`;
     for (const model of GEMINI_MODELS) {
       try {
-        const gRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        const gRes = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
           body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.2 } }),
@@ -351,6 +354,8 @@ export async function fetchYoutubeTranscript({ url, apiKey = "", onError = () =>
     url: watchUrl,
     title,
     language: track.languageCode || "unknown",
+    transcriptAvailable: true,
+    source: "captions",
     summary: summary || transcript.slice(0, 2000),
     transcript: transcript.slice(0, 12000),
     message: summary ? `Summarized YouTube video "${title}" (${track.languageCode}).` : `Extracted transcript for "${title}" (${transcript.length} chars).`,
