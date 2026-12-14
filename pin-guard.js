@@ -11,6 +11,8 @@ const HEX_64_RE = /^[0-9a-f]{64}$/i;
 export function createPinGuard({ filePath, log = () => {} }) {
   let state = { enabled: false, corrupted: false, salt: "", hash: "", failedAttempts: 0, lockedOutUntil: 0 };
   let unlockedUntilNs = 0n;
+  // Set after the user passes the startup PIN gate: stays unlocked until the app closes or lockNow() is called.
+  let sessionUnlocked = false;
 
   if (fs.existsSync(filePath)) {
     try {
@@ -100,27 +102,40 @@ export function createPinGuard({ filePath, log = () => {} }) {
 
   function disable(currentPin) {
     if (!state.enabled) return { enabled: false, message: "PIN lock is already disabled." };
-    const currentlyUnlocked = !state.corrupted && process.hrtime.bigint() < unlockedUntilNs;
+    const currentlyUnlocked = !state.corrupted && (sessionUnlocked || process.hrtime.bigint() < unlockedUntilNs);
     if (!currentlyUnlocked && !verify(currentPin)) {
       throw new Error("Current PIN required to disable PIN lock (or unlock with PIN first).");
     }
     state = { enabled: false, corrupted: false, salt: "", hash: "", failedAttempts: 0, lockedOutUntil: 0 };
     unlockedUntilNs = 0n;
+    sessionUnlocked = false;
     save();
     return { enabled: false, message: "PIN lock disabled." };
   }
 
   function lockNow() {
     unlockedUntilNs = 0n;
+    sessionUnlocked = false;
     return { locked: true, message: "Sensitive tools locked." };
   }
 
+  /** Keep sensitive tools unlocked for the rest of this app session (call only after a successful PIN verify/set). */
+  function unlockSession() {
+    if (!state.enabled || state.corrupted) return false;
+    sessionUnlocked = true;
+    return true;
+  }
+
+  function isCurrentlyUnlocked() {
+    return sessionUnlocked || process.hrtime.bigint() < unlockedUntilNs;
+  }
+
   function needsUnlock() {
-    return state.enabled && (state.corrupted || process.hrtime.bigint() >= unlockedUntilNs);
+    return state.enabled && (state.corrupted || !isCurrentlyUnlocked());
   }
 
   function status() {
-    const isUnlocked = !state.enabled || (!state.corrupted && process.hrtime.bigint() < unlockedUntilNs);
+    const isUnlocked = !state.enabled || (!state.corrupted && isCurrentlyUnlocked());
     const lockoutRemainingSec = state.lockedOutUntil > Date.now() ? Math.ceil((state.lockedOutUntil - Date.now()) / 1000) : 0;
     return {
       enabled: state.enabled,
@@ -135,5 +150,5 @@ export function createPinGuard({ filePath, log = () => {} }) {
     };
   }
 
-  return { setPin, verify, disable, lockNow, needsUnlock, status };
+  return { setPin, verify, disable, lockNow, unlockSession, needsUnlock, status };
 }

@@ -4770,7 +4770,13 @@ ipcMain.handle("delshiv:copy-text", requireAuth((_evt, text) => {
     if (!["status", "set", "verify", "unlock"].includes(op)) {
       return { ok: false, error: "Unsupported startup PIN operation." };
     }
-    return await pinLockTool({ ...clean, operation: op });
+    const res = await pinLockTool({ ...clean, operation: op });
+    // Passing the startup PIN gate keeps sensitive tools unlocked for this whole app session,
+    // so the user is not asked for the PIN again inside the app after 5 minutes.
+    if (res?.ok && (op === "verify" || op === "unlock" || op === "set") && pinGuard) {
+      pinGuard.unlockSession();
+    }
+    return res;
   });
   ipcMain.handle("delshiv:manage-plugins", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "managePlugins" })));
   ipcMain.handle("delshiv:clean-junk", requireAuth(async (_evt, opts = {}) => await handleToolOrCommandExecution({ ...(opts && typeof opts === "object" ? opts : {}), tool: "cleanJunk" })));
