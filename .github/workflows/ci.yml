@@ -1,4 +1,4 @@
-name: CI — Syntax & Tests (Windows)
+﻿name: CI - Syntax & Tests (Windows)
 
 on:
   push:
@@ -30,3 +30,4 @@ jobs:
 
       - name: Run test suite
         run: npm test
+

@@ -4,7 +4,7 @@
 
 **Real-time voice, fast neural core and an autonomous Windows command center**
 
-[![Version](https://img.shields.io/badge/version-1.0.3-22d3ee?style=for-the-badge)](https://github.com/sr3139757-code/Delshiv-AI/releases/latest)
+[![CI](https://github.com/sr3139757-code/Delshiv-AI/actions/workflows/ci.yml/badge.svg)](https://github.com/sr3139757-code/Delshiv-AI/actions/workflows/ci.yml)\n[![Version](https://img.shields.io/badge/version-1.0.3-22d3ee?style=for-the-badge)](https://github.com/sr3139757-code/Delshiv-AI/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-38bdf8?style=for-the-badge&logo=windows)](https://github.com/sr3139757-code/Delshiv-AI/releases/latest)
 [![Electron](https://img.shields.io/badge/Electron-35.x-6366f1?style=for-the-badge&logo=electron)](https://www.electronjs.org/)
 [![License](https://img.shields.io/badge/license-ISC-10b981?style=for-the-badge)](LICENSE)
@@ -33,7 +33,7 @@ Delshiv AI is a desktop assistant you talk to out loud. It listens, answers in v
 ## Requirements
 
 - Windows 10 or 11, 64-bit
-- Node.js 20 or newer (only needed when running from source)
+- Node.js 22 or newer (only needed when running from source)
 - A Gemini API key (for voice and the main model)
 - Optional: [Ollama](https://ollama.com) with a local model, for offline use
 
@@ -123,3 +123,4 @@ Released under the ISC License. See [LICENSE](LICENSE).
 <div align="center">
   <sub>Designed and built by <b>Mr. Shivam</b></sub>
 </div>
+
