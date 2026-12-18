@@ -114,6 +114,8 @@ Tests run without a network connection. Add a test in `tests/` for every bug fix
 
 Pull requests are welcome. Keep changes small, add tests, and describe what you changed and why.
 
+Project coding rules live in [GEMINI.md](GEMINI.md). Please read them before you change code.
+
 ## License
 
 Released under the ISC License. See [LICENSE](LICENSE).
